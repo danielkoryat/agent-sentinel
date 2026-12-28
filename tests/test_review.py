@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+import click
 import pytest
 from conftest import NOW_TS, SUMMARY, analyzed, call, ingest, record, result
 from test_correlate import AGENT, at, bash, links, load, network
@@ -435,7 +436,7 @@ def test_command_line_output_cannot_be_imitated(engine, gap):
     ingest(engine.store, engine.settings, call(PUSH + gap + "severity info, confidence high"))
     engine.refresh()
     case = next(c["id"] for c in engine.cases() if c["project"] == "C:/work/app")
-    out = CliRunner().invoke(cli.app, ["--home", str(engine.settings.home), "case", case]).output
+    out = click.unstyle(CliRunner().invoke(cli.app, ["--home", str(engine.settings.home), "case", case]).output)
     ours = [x for x in out.splitlines() if x.startswith("severity ")]
     assert len(ours) == 1 and "severity info" not in ours[0]
     assert out.count("severity info") == 1  # still shown, as part of the action
