@@ -1,0 +1,243 @@
+"""Checks that need the real Numbat binary, a real server process or a real browser. Skipped without them."""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+from conftest import FIXTURE, REAL_ENV, call, ingest, real_numbat, record, result
+from typer.testing import CliRunner
+
+from agentsentinel import cli
+from agentsentinel.web import create_app
+
+NUMBAT = real_numbat()
+needs_numbat = pytest.mark.skipif(not NUMBAT, reason="the Numbat binary is not installed")
+
+
+@needs_numbat
+def test_numbat_still_emits_what_was_recorded():
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    from record_fixture import record as record_again
+
+    def stable(text):
+        out = []
+        for line in text.splitlines():
+            r = json.loads(line)
+            for key in ("run_id", "detected_at"):
+                r.pop(key, None)
+            out.append(json.dumps(r, sort_keys=True))
+        return sorted(out)
+
+    assert stable(record_again(Path(NUMBAT))) == stable(FIXTURE.read_text("utf-8"))
+
+
+@pytest.fixture
+def demo_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTSENTINEL_NUMBAT", NUMBAT)
+    r = CliRunner().invoke(cli.app, ["demo", "--no-serve", "--folder", str(tmp_path / "demo")])
+    assert r.exit_code == 0, r.output
+    return str(tmp_path / "demo" / "home")
+
+
+@needs_numbat
+def test_command_line(demo_home, tmp_path):
+    def run(*args, code=0):
+        r = CliRunner().invoke(cli.app, ["--home", demo_home, *args])
+        assert r.exit_code == code, r.output
+        return r.output
+
+    assert not (tmp_path / "default-home").exists()  # the demo leaves the user's own directory alone
+    assert "SIMULATED" in run("briefing")
+    found = json.loads(run("cases", "--json"))
+    assert len(found) == 9
+    assert found[0]["title"] in run("case", found[0]["id"])
+    run("mark", found[0]["id"], "expected", "--note", "x")
+    run("mark", found[0]["id"], "nonsense", code=2)
+    assert "partial" in run("scan")  # repeats the configured source
+    assert len(json.loads(run("cases", "--state", "open", "--json"))) == 8
+    assert "Valid" in run("policy", "check", str(Path(demo_home) / "policy.toml"))
+    assert "Numbat 0.3.0" in run("doctor")
+    run("purge", code=2)
+    run("purge", "--all", "--yes")
+    assert json.loads(run("cases", "--json")) == []
+
+
+def test_scan_needs_a_named_source(tmp_path):
+    r = CliRunner().invoke(cli.app, ["--home", str(tmp_path / "h"), "scan"])
+    assert r.exit_code == 2 and "--claude" in r.output
+
+
+def test_demo_does_not_delete_a_foreign_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTSENTINEL_NUMBAT", sys.executable)
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "keep.txt").write_text("x")
+    r = CliRunner().invoke(cli.app, ["demo", "--no-serve", "--folder", str(tmp_path / "mine")])
+    assert r.exit_code == 2 and (tmp_path / "mine" / "keep.txt").exists()
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_serve_listens_on_loopback_and_prints_the_token(tmp_path):
+    port = free_port()
+    args = [
+        sys.executable,
+        "-u",
+        "-m",
+        "agentsentinel.cli",
+        "--home",
+        str(tmp_path / "h"),
+        "serve",
+        "--port",
+        str(port),
+        "--no-open",
+    ]
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONUTF8": "1"})
+    try:
+        token = None
+        for line in process.stdout:
+            if match := re.search(r"#token=(\S+)", line):
+                token = match.group(1)
+                break
+        assert token and len(token) >= 32
+        url = f"http://127.0.0.1:{port}/api/v1/status"
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(url, timeout=2)
+            except urllib.error.HTTPError as error:
+                assert error.code == 401
+                break
+            except OSError:
+                time.sleep(0.1)
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        assert json.load(urllib.request.urlopen(request, timeout=5))["simulated"] is False
+    finally:
+        process.kill()
+        process.wait()
+
+
+HOSTILE = '<img src=x onerror="document.title=`owned`"><script>document.title="owned"</script>'
+
+
+@pytest.fixture
+def page(engine):
+    """The UI in the installed Chrome or Edge, over data that tries to break out."""
+    sync = pytest.importorskip("playwright.sync_api")
+    import uvicorn
+
+    sneaky = record("command.exec", command=f"git push --force {HOSTILE}", tool_call_id="h", tool_name=HOSTILE,
+                    project_path=f"C:/{HOSTILE}", session_id="hostile")  # fmt: skip
+    ask = record("prompt.user", content=f"read only {HOSTILE}", session_id="hostile", ts="2026-12-01T09:59:00Z",
+                 project_path=f"C:/{HOSTILE}")  # fmt: skip
+    ingest(
+        engine.store,
+        engine.settings,
+        ask,
+        sneaky,
+        result("h", session_id="hostile"),
+        call(f"echo {HOSTILE}", "h2"),
+        f"bad {HOSTILE}",
+    )
+    engine.refresh()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(engine, "tok"), host="127.0.0.1", port=free_port(), log_level="error")
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.05)
+    with sync.sync_playwright() as p:
+        browser = None
+        for channel in ("chrome", "msedge"):
+            try:
+                browser = p.chromium.launch(channel=channel, env=REAL_ENV)
+                break
+            except sync.Error as error:
+                if "is not found" not in str(error):
+                    raise  # installed but broken must not look like "not installed"
+        if browser is None:
+            server.should_exit = True
+            pytest.skip("neither Chrome nor Edge is installed")
+        tab = browser.new_page()
+        tab.problems = []
+        tab.on("pageerror", lambda e: tab.problems.append(str(e)))
+        tab.on("console", lambda m: tab.problems.append(m.text) if m.type == "error" else None)
+        tab.root = f"http://127.0.0.1:{server.config.port}/"
+        tab.goto(tab.root + "#token=tok")
+        yield tab
+        browser.close()
+    server.should_exit = True
+    thread.join(5)
+
+
+def test_user_interface(page, engine):
+    push = next(c["id"] for c in engine.cases() if c["title"] == "Force push" and "img" in (c["project"] or ""))
+    page.wait_for_selector("h1")
+    assert "token" not in page.url
+    assert page.locator("#simulated").is_visible()
+    routes = [
+        "#/?days=30",
+        "#/cases?state=",
+        f"#/cases/{push}",
+        "#/activity",
+        "#/sessions/hostile",
+        "#/destinations",
+        "#/policy",
+        "#/coverage",
+    ]
+    for route in routes:
+        page.goto(page.root + route)
+        page.wait_for_function("document.title.endsWith('- AgentSentinel')")
+        page.wait_for_load_state("networkidle")
+        assert page.locator("main h1").count() == 1, route
+        assert page.locator("main img, main script").count() == 0, route
+        assert "could not be loaded" not in page.locator("h1").inner_text(), route
+        assert page.title() != "owned"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), route
+
+    # Review a case, using the keyboard for the evidence link.
+    page.goto(page.root + f"#/cases/{push}")
+    page.get_by_role("button", name="Show evidence 1").first.press("Enter")
+    assert page.locator(".evidence .hit").count() == 1
+    page.get_by_role("button", name="Check the original record").first.click()
+    page.get_by_text("Original record: missing.").wait_for()
+    page.get_by_label("Note").fill("looked at it")
+    page.get_by_role("button", name="Expected here").click()
+    page.get_by_text("Saved: Expected here.").wait_for()
+    assert engine.case(push)["disposition"] == "expected" and engine.case(push)["note"] == "looked at it"
+
+    # Change the policy: an error is shown, saving needs a preview.
+    page.goto(page.root + "#/policy")
+    editor = page.get_by_label("Policy file")
+    save = page.get_by_role("button", name="Save policy")
+    good = editor.input_value()
+    editor.fill("broken")
+    page.get_by_role("button", name="Preview the effect").click()
+    page.locator("#notice.error").wait_for()
+    assert save.is_disabled()
+    editor.fill(good.replace('severity = "high"', 'severity = "low"'))
+    page.get_by_role("button", name="Preview the effect").click()
+    page.get_by_text("Valid.").wait_for()
+    save.click()
+    page.get_by_text("Policy saved.").wait_for()
+    assert 'severity = "low"' in engine.settings.policy_path.read_text("utf-8")
+    expected = [x for x in page.problems if "422" in x]
+    assert len(expected) == 1 and page.problems == expected
+
+
+def test_page_without_a_token_explains_itself(page):
+    page.evaluate("sessionStorage.clear()")
+    page.goto(page.root + "#/cases")
+    page.get_by_text("no valid token").wait_for()

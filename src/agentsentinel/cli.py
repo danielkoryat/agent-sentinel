@@ -1,0 +1,356 @@
+"""Command line."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import socket
+import webbrowser
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+from . import __version__, analyze, config, demo, numbat, policy
+from .engine import Engine
+from .textutil import fmt_ts, now_ts, parse_ts
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, pretty_exceptions_enable=False, help=__doc__)
+policy_app = typer.Typer(no_args_is_help=True, help="Inspect and check the policy file.")
+app.add_typer(policy_app, name="policy")
+console = Console()
+errors = Console(stderr=True)
+_home: dict[str, str | None] = {"path": None}
+AsJson = Annotated[bool, typer.Option("--json", help="Print JSON.")]
+STYLE = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "cyan", "info": "dim"}
+
+
+@app.callback()
+def _options(
+    home: Annotated[str | None, typer.Option(help="Data directory. Default: %LOCALAPPDATA%\\AgentSentinel.")] = None,
+) -> None:
+    _home["path"] = home
+
+
+def _engine() -> Engine:
+    return Engine(_home["path"])
+
+
+def _say(text: str, style: str = "") -> None:
+    """Print one line. Log content must not be read as markup, nor produce a line that looks like ours:
+    its line breaks are shown as text and continuation lines are indented. A leading line break is ours."""
+    if text.startswith("\n"):
+        console.print()
+    body = text.removeprefix("\n")
+    indent = len(body) - len(body.lstrip()) + 4
+    line = Text(body.replace("\r", "\\r").replace("\n", "\\n"), style=style)
+    for number, part in enumerate(line.wrap(console, max(console.width - indent, 20))):
+        console.print(Text(" " * indent if number else "") + part, soft_wrap=True)
+
+
+def _print_json(value) -> None:
+    typer.echo(json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def _show_import(r: dict) -> None:
+    _say(
+        f"{r['adapter']}: {r['status']}. {r['new']} new, {r['duplicate']} already known, {r['changed']} changed, "
+        f"{r['expired']} older than the retention period.",
+        "green" if r["status"] == "complete" else "yellow",
+    )
+    for d in r["diagnostics"][:10]:
+        _say(f"  {d['level']}: {d['message']}", "yellow")
+
+
+# --- collecting -------------------------------------------------------------------------------------
+@app.command("setup-numbat")
+def setup_numbat() -> None:
+    """Download the pinned Numbat release from GitHub and verify its checksum."""
+    _say(f"Installed {numbat.install(config.load(_home['path']))}", "green")
+
+
+@app.command()
+def scan(
+    path: Annotated[
+        list[Path] | None, typer.Option(help="Folder that contains a .claude directory. Repeatable.")
+    ] = None,
+    claude: Annotated[bool, typer.Option("--claude", help="Read this user's own Claude Code transcripts.")] = False,
+) -> None:
+    """Import transcripts through Numbat. Reads only what you name here; later scans repeat it."""
+    engine = _engine()
+    if not path and not claude and not engine.store.one("SELECT 1 AS x FROM sources"):
+        raise typer.BadParameter("name a source: --claude for your own transcripts, or --path FOLDER")
+    for p in path or []:
+        _show_import(engine.scan("path", str(p)))
+    if claude:
+        _show_import(engine.scan("agent", "claude"))
+    if not path and not claude:
+        for r in engine.rescan():
+            _show_import(r)
+
+
+@app.command("import-sysmon")
+def import_sysmon(file: Path) -> None:
+    """Import process, network and DNS events from a Sysmon XML export."""
+    _show_import(_engine().import_file("sysmon", file))
+
+
+@app.command("import-network")
+def import_network(file: Path) -> None:
+    """Import network records in the NDJSON format described in docs/data-model.md."""
+    _show_import(_engine().import_file("network", file))
+
+
+@app.command("import-permissions")
+def import_permissions(file: Path) -> None:
+    """Import the permission rules of one Claude Code settings file, for review."""
+    result = _engine().import_file("permissions", file)
+    _say(f"Imported {result['rules']} permission entries from {result['source']}")
+
+
+# --- reading ----------------------------------------------------------------------------------------
+@app.command()
+def briefing(days: float = 1, as_json: AsJson = False) -> None:
+    """What happened, and what to review first."""
+    b = _engine().briefing(days)
+    if as_json:
+        return _print_json(b)
+    if b["simulated"]:
+        _say(demo.NOTICE, "yellow")
+    t = b["totals"]
+    _say(f"{b['from']} to {b['to']}", "dim")
+    _say(
+        f"{t['actions']} actions in {t['sessions']} sessions: {t['ran']} ran, {t['refused']} stopped, {t['no_result']} without a result"
+    )
+    _case_list(b["cases"])
+    if b["new_destinations"]:
+        _say("\nNew destinations", "bold")
+        for d in b["new_destinations"]:
+            _say(f"  {d['host']}  ({d['stage']}, {d['project']})")
+    _say("\nWhat could not be seen", "bold")
+    for gap in b["coverage"]["gaps"]:
+        _say(f"  {gap}", "yellow")
+
+
+def _case_list(cases: list[dict]) -> None:
+    if not cases:
+        _say("No cases. Check the coverage gaps before reading that as safe.")
+    for c in cases:
+        line = Text()
+        line.append(f"\n{c['severity']:<8}", STYLE[c["severity"]])
+        line.append(f" {c['title']}", "bold")
+        console.print(line)
+        _say(f"         {c['conclusion']}")
+        _say(f"         {c['id']}  confidence {c['confidence']}  {c['project'] or 'unknown project'}", "dim")
+
+
+@app.command()
+def cases(state: str | None = None, as_json: AsJson = False) -> None:
+    """List cases, optionally by review state."""
+    found = _engine().cases(state)
+    _print_json(found) if as_json else _case_list(found)
+
+
+@app.command()
+def case(case_id: str, as_json: AsJson = False) -> None:
+    """Show one case with its claims and evidence."""
+    c = _engine().case(case_id)
+    if as_json:
+        return _print_json(c)
+    _say(c["title"], "bold")
+    _say(c["conclusion"])
+    _say(
+        f"severity {c['severity']}, confidence {c['confidence']}, coverage {c['coverage']['level']}, review {c['disposition']}",
+        "dim",
+    )
+    for x in c["claims"]:
+        _say(f"  [{x['status']}] {x['text']}")
+    _say("Actions", "bold")
+    for a in c["actions"]:
+        _say(f"  {a['ts']}  {a['status']:<9}  {a['command'] or a['file_path'] or a['url'] or a['mcp'] or a['tool']}")
+    for title, items in (
+        ("Other explanations", c["alternatives"]),
+        ("Next steps", c["next_steps"]),
+        ("Gaps", c["coverage"]["gaps"]),
+    ):
+        _say(title, "bold")
+        for item in items:
+            _say(f"  {item}")
+    _say("Evidence", "bold")
+    for e in c["evidence"]:
+        _say(f"  {e['path']}:{e['line']}", "dim")
+
+
+@app.command()
+def mark(case_id: str, disposition: str, note: str = "") -> None:
+    """Record a review decision: open, confirmed, expected, false_positive or resolved."""
+    if disposition not in analyze.DISPOSITIONS:
+        raise typer.BadParameter(f"use one of: {', '.join(analyze.DISPOSITIONS)}")
+    c = _engine().mark(case_id, disposition, note)
+    _say(f"{c['id']}: {c['disposition']}", "green")
+
+
+@app.command("export")
+def export_command() -> None:
+    """Refresh the copy for AI agents and print where it is."""
+    engine = _engine()
+    engine.refresh()
+    typer.echo(engine.settings.export_dir)
+
+
+# --- serving ----------------------------------------------------------------------------------------
+@app.command()
+def serve(port: int = 8377, open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True) -> None:
+    """Start the local web UI on 127.0.0.1."""
+    _serve(_engine(), port, open_browser)
+
+
+def _serve(engine: Engine, port: int, open_browser: bool) -> None:
+    import uvicorn
+
+    from .web import create_app
+
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            raise typer.BadParameter(f"port {port} is in use; choose another with --port")
+    web = create_app(engine)
+    # The token is in the fragment, which browsers do not send to servers or in referrers.
+    url = f"http://127.0.0.1:{port}/#token={web.state.token}"
+    typer.echo(f"AgentSentinel is running. Open:\n  {url}\nPress Ctrl+C to stop.")
+    if open_browser:
+        webbrowser.open(url)
+    uvicorn.run(web, host="127.0.0.1", port=port, log_level="warning", access_log=False)
+
+
+@app.command()
+def mcp() -> None:
+    """Run the read-only MCP server on stdio."""
+    try:
+        from .mcp_server import build
+    except ImportError as error:
+        raise typer.BadParameter("install the extra first: pip install agentsentinel[mcp]") from error
+    build(_engine()).run("stdio")
+
+
+@app.command("demo")
+def run_demo(
+    folder: Annotated[Path, typer.Option(help="Where to write the simulated data.")] = Path("data/demo"),
+    port: int = 8377,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
+    run_server: Annotated[bool, typer.Option("--serve/--no-serve")] = True,
+) -> None:
+    """Load simulated sessions into a separate data directory and open the UI."""
+    binary = numbat.find(config.load(_home["path"], create=False))
+    folder = folder.resolve()
+    if folder.exists():
+        if not (folder / "NOTICE.txt").is_file():
+            raise typer.BadParameter(f"{folder} exists and was not created by the demo")
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    paths = demo.write(folder)
+    (folder / "home").mkdir()
+    # A JSON string is also a valid TOML string, backslashes included.
+    (folder / "home" / "config.toml").write_text(
+        f"simulated = true\nnumbat_path = {json.dumps(str(binary))}\n", "utf-8"
+    )
+    engine = Engine(folder / "home")
+    shutil.copyfile(paths["policy"], engine.settings.policy_path)
+    _say(demo.NOTICE, "yellow")
+    for result in (
+        engine.scan("path", str(paths["transcripts"])),
+        engine.import_file("sysmon", paths["sysmon"]),
+        engine.import_file("network", paths["network"]),
+    ):
+        _show_import(result)
+    engine.import_file("permissions", paths["settings"])
+    _say(f"Data directory: {engine.settings.home}")
+    if run_server:
+        _serve(engine, port, open_browser)
+
+
+# --- maintenance --------------------------------------------------------------------------------------
+@app.command()
+def purge(
+    older_than: Annotated[int | None, typer.Option(help="Delete observations older than this many days.")] = None,
+    everything: Annotated[bool, typer.Option("--all", help="Delete all imported data and review decisions.")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask.")] = False,
+) -> None:
+    """Delete imported data. The policy file is kept."""
+    if everything == (older_than is not None):
+        raise typer.BadParameter("choose either --all or --older-than DAYS")
+    engine = _engine()
+    if everything and not yes:
+        typer.confirm(f"Delete everything imported into {engine.settings.home}?", abort=True)
+    before = None if everything else fmt_ts(parse_ts(now_ts()) - numbat._days(older_than))
+    _say(f"Deleted: {engine.purge(before)}")
+
+
+@app.command()
+def doctor() -> None:
+    """Check the installation and show what is covered. Reads no transcripts."""
+    engine = _engine()
+    _say(f"AgentSentinel {__version__}, data in {engine.settings.home}")
+    try:
+        binary = numbat.find(engine.settings)
+        version, schema = numbat.version(binary)
+        good = schema == numbat.SCHEMA
+        _say(f"Numbat {version}, schema {schema}: {binary}", "green" if good else "red")
+    except (numbat.NumbatError, OSError) as error:
+        _say(str(error), "red")
+    try:
+        loaded = policy.load(engine.settings.policy_path)
+        _say(f"Policy: {len(loaded.rules)} rules from {' > '.join(loaded.layers)}", "green")
+        for w in loaded.warnings:
+            _say(f"  {w}", "yellow")
+    except policy.PolicyError as error:
+        _say(f"Policy: {error}", "red")
+    for gap in engine.coverage()["gaps"]:
+        _say(f"  {gap}", "yellow")
+
+
+@policy_app.command("path")
+def policy_path() -> None:
+    """Print the location of the policy file."""
+    typer.echo(_engine().policy()["path"])
+
+
+@policy_app.command("check")
+def policy_check(file: Path) -> None:
+    """Validate a policy file and show what it would change."""
+    result = _engine().preview_policy(file.read_text("utf-8"))
+    _say(f"Valid: {len(result['rules'])} rules from {' > '.join(result['layers'])}", "green")
+    for w in result["warnings"]:
+        _say(f"  {w}", "yellow")
+    _say(f"{result['actions_changed']} imported actions would get a different verdict.")
+    for sign, items in (("+", result["cases_added"]), ("-", result["cases_removed"])):
+        for c in items:
+            _say(f"  {sign} {c['severity']}: {c['title']} ({c['project']})")
+
+
+@policy_app.command("show")
+def policy_show() -> None:
+    """List the rules in effect."""
+    table = Table("Rule", "Effect", "Severity", "Layer", "Locked", "Title")
+    for r in _engine().policy()["rules"]:
+        table.add_row(
+            r["id"], r["effect"], r["severity"], Text(r["layer"]), "yes" if r.get("locked") else "", Text(r["title"])
+        )
+    console.print(table)
+
+
+def main() -> None:
+    try:
+        app()
+    except (numbat.NumbatError, policy.PolicyError, ValueError, OSError, RuntimeError) as error:
+        errors.print(Text(f"error: {error}", style="red"))
+        raise SystemExit(1) from None
+    except analyze.NotFound as error:
+        errors.print(Text(f"error: not found: {error.args[0]}", style="red"))
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()

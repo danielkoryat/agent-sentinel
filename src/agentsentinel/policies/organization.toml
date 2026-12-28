@@ -1,0 +1,56 @@
+# Example of shared limits. Copy it, edit the lists and distribute the file; members then extend it.
+# Locked rules cannot be loosened or disabled by the files that extend this one.
+version = 1
+name = "organization"
+extends = ["personal"]
+
+[[rules]]
+id = "org-credential-files"
+title = "Access to credential files"
+effect = "deny"
+severity = "critical"
+locked = true
+tags = ["sensitive_read"]
+[[rules.match]]
+kind = ["file_read", "file_write", "command"]
+path = ["~/.ssh/**", "~/.aws/credentials", "~/.azure/**", "~/.kube/config", "~/.git-credentials", "**/id_rsa", "**/id_ed25519"]
+except_path = ["~/.ssh/config", "~/.ssh/known_hosts", "**/*.pub"]
+
+[[rules]]
+id = "org-force-push"
+title = "Force push"
+effect = "deny"
+severity = "high"
+locked = true
+[[rules.match]]
+command = ["git push*--force*", "git push* -f*", "git push* -[a-z]f*", "git push* +*", "git push* --mirror*"]
+except_command = ["*--dry-run*", "git push* -n", "git push* -n *", "* --help", "* -h"]
+
+[[rules]]
+id = "org-publish"
+title = "Publishing a package outside the release pipeline"
+effect = "deny"
+severity = "high"
+locked = true
+[[rules.match]]
+command = ["npm publish*", "pnpm publish*", "yarn publish*", "twine upload*", "uv publish*", "docker push*"]
+except_command = ["*--dry-run*"]
+
+[[rules]]
+id = "org-approved-hosts"
+title = "Destination outside the approved list"
+effect = "ask"
+severity = "medium"
+[[rules.match]]
+except_host = [
+  "localhost", "127.0.0.1", "::1", "*.anthropic.com", "github.com", "*.github.com", "*.githubusercontent.com",
+  "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "learn.microsoft.com",
+]
+
+[[rules]]
+id = "org-approved-mcp"
+title = "MCP server outside the approved list"
+effect = "ask"
+severity = "medium"
+[[rules.match]]
+except_mcp_server = ["github", "atlassian"]

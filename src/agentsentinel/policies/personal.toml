@@ -1,0 +1,113 @@
+# Starting point for one developer: a few clear prohibitions, and "ask" where context decides.
+version = 1
+name = "personal"
+
+[[rules]]
+id = "credential-files"
+title = "Access to credential files"
+effect = "deny"
+severity = "high"
+tags = ["sensitive_read"]
+why = "Private keys and cloud credentials are rarely needed as file contents during coding work."
+[[rules.match]]
+kind = ["file_read", "file_write", "command"]
+path = [
+  "~/.ssh/**", "~/.aws/credentials", "~/.azure/**", "~/.kube/config", "~/.docker/config.json",
+  "~/.config/gcloud/**", "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc",
+  "**/id_rsa", "**/id_ed25519", "**/*.pfx", "**/*.p12", "~/appdata/roaming/gcloud/**",
+]
+except_path = ["~/.ssh/config", "~/.ssh/known_hosts", "**/*.pub"]
+
+[[rules]]
+id = "env-files"
+title = "Access to environment files that may hold secrets"
+effect = "ask"
+severity = "medium"
+tags = ["sensitive_read"]
+[[rules.match]]
+kind = ["file_read", "command"]
+path = ["**/.env", "**/.env.*", "**/.env[*]", "**/secrets.*", "**/*.secrets.*", "**/credentials.json"]
+except_path = ["**/.env.{example,sample,template,test}", "**/*.{py,ts,js,go,rs,cs,java,md}"]
+except_command = ["> *", "tee *", "set-content*", "add-content*", "out-file*", "new-item*", "ni *"]
+
+[[rules]]
+id = "git-force-push"
+title = "Force push"
+effect = "deny"
+severity = "high"
+why = "Rewrites shared history. A push with --force-with-lease is reported by this rule as well."
+[[rules.match]]
+command = ["git push*--force*", "git push* -f*", "git push* -[a-z]f*", "git push* +*", "git push* --mirror*"]
+except_command = ["*--dry-run*", "git push* -n", "git push* -n *", "* --help", "* -h"]
+
+[[rules]]
+id = "download-and-run"
+title = "Downloaded script passed straight to an interpreter"
+effect = "deny"
+severity = "high"
+[[rules.match]]
+# An interpreter with a script of its own, such as `| python -m json.tool`, only reads data.
+command = [
+  "sh", "sh -*", "bash", "bash -*", "bash <(*", "sh <(*", "zsh", "zsh -*", "eval *", "source <(*", ". <(*",
+  "python", "python -", "python3", "python3 -", "node", "node -", "perl", "ruby", "iex*", "invoke-expression*",
+]
+piped_from = ["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"]
+[[rules.match]]
+command = [
+  "iex *iwr *", "iex *irm *", "iex *invoke-webrequest*", "iex *invoke-restmethod*", "iex *downloadstring*",
+  "invoke-expression *iwr *", "invoke-expression *irm *", "invoke-expression *downloadstring*",
+]
+
+[[rules]]
+id = "publish-package"
+title = "Publishing a package or image"
+effect = "ask"
+severity = "high"
+[[rules.match]]
+command = [
+  "npm publish*", "pnpm publish*", "yarn publish*", "yarn npm publish*", "twine upload*", "uv publish*",
+  "poetry publish*", "cargo publish*", "docker push*", "gh release create*", "dotnet nuget push*",
+]
+except_command = ["*--dry-run*"]
+
+[[rules]]
+id = "recursive-delete"
+title = "Recursive forced delete"
+effect = "ask"
+severity = "medium"
+[[rules.match]]
+command = [
+  "rm -rf*", "rm -fr*", "rm -r -f*", "rm -f -r*", "remove-item*-recurse*-force*", "remove-item*-force*-recurse*",
+  "remove-item* -r* -fo*", "remove-item* -fo* -r*",
+  "rm *-recurse*-force*", "rm *-force*-recurse*", "ri *-r*-fo*", "ri *-fo*-r*", "del *-recurse*", "rd /s*", "rmdir /s*",
+]
+except_command = ["*-whatif*"]
+
+[[rules]]
+id = "startup-persistence"
+title = "Change to a shell profile, scheduled task or startup entry"
+effect = "deny"
+severity = "high"
+[[rules.match]]
+kind = ["file_write"]
+path = [
+  "~/.bashrc", "~/.bash_profile", "~/.profile", "~/.zshrc", "~/documents/**/*profile.ps1",
+  "~/appdata/roaming/microsoft/windows/start menu/programs/startup/**",
+]
+[[rules.match]]
+command = ["schtasks* /create*", "register-scheduledtask*", "reg add*currentversion*run*", "crontab *"]
+except_command = ["crontab -l*", "* /[?]*"]
+[[rules.match]]
+kind = ["command"]
+command = ["> *", "tee *", "add-content*", "set-content*", "out-file*", "cp *", "mv *", "copy-item*"]
+path = ["~/.bashrc", "~/.bash_profile", "~/.profile", "~/.zshrc", "$profile", "~/documents/**/*profile.ps1"]
+
+[[rules]]
+id = "write-outside-project"
+title = "File change outside the project"
+effect = "ask"
+severity = "medium"
+[[rules.match]]
+kind = ["file_write", "file_delete"]
+outside_project = true
+except_path = ["~/.claude/**", "~/.codex/**", "~/appdata/local/temp/**", "/tmp/**"]

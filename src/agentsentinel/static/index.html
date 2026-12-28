@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentSentinel</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="22" height="22">AgentSentinel</a>
+  <nav aria-label="Main">
+    <a href="#/">Briefing</a>
+    <a href="#/cases">Cases</a>
+    <a href="#/activity">Activity</a>
+    <a href="#/destinations">Destinations</a>
+    <a href="#/policy">Policy</a>
+    <a href="#/coverage">Coverage</a>
+  </nav>
+  <button id="rescan" type="button">Scan again</button>
+</header>
+<p id="simulated" hidden>Simulated data from the demo. Nothing shown here happened on this computer.</p>
+<div id="notice" role="status" aria-live="polite"></div>
+<main id="main" tabindex="-1"></main>
+<noscript>This page needs JavaScript. The same data is available from the command line: agentsentinel briefing</noscript>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

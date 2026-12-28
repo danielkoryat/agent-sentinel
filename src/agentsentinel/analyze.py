@@ -1,0 +1,404 @@
+"""Rebuild derived data from stored observations, and summarize it."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from . import actions as actions_mod
+from . import cases as cases_mod
+from . import correlate, permissions
+from .cases import plural
+from .config import Settings
+from .policy import Policy
+from .store import Store
+from .textutil import is_loopback, now_ts, parse_ts, shift, text_matches
+
+
+class NotFound(KeyError):
+    pass
+
+
+DISPOSITIONS = ("open", "confirmed", "expected", "false_positive", "resolved")
+
+
+def run(store: Store, settings: Settings, policy: Policy) -> dict:
+    """Recompute actions, links and cases in one transaction."""
+    built = compute(store, settings, policy)
+    with store.tx() as db:
+        for table in ("actions", "links", "cases"):
+            db.execute(f"DELETE FROM {table}")
+        db.executemany(
+            "INSERT INTO actions VALUES (?,?,?,?,?,?,?,?)",
+            [
+                (a["id"], a["ts"], a["session_id"], a["project"], a["kind"], a["status"], a["policy"]["verdict"], json.dumps(a))
+                for a in built["actions"]
+            ],
+        )  # fmt: skip
+        db.executemany(
+            "INSERT INTO links VALUES (?,?,?)", [(k, x["level"], json.dumps(x)) for k, x in built["links"].items()]
+        )
+        db.executemany(
+            "INSERT INTO cases VALUES (?,?,?,?,?,?,?)",
+            [
+                (
+                    c["id"],
+                    c["kind"],
+                    cases_mod.rank(c),
+                    c["first_ts"],
+                    c["last_ts"],
+                    json.dumps(_without_members(c)),
+                    json.dumps(c["members"]),
+                )
+                for c in built["cases"]
+            ],
+        )
+        for key, value in (
+            ("orphan_results", built["orphans"]),
+            ("analyzed_at", now_ts()),
+            ("policy_files", {str(p): _file_hash(p) for p in (settings.policy_path, *policy.files)}),
+            ("permission_review", permissions.review(store, built["actions"])),
+        ):
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, json.dumps(value)))
+    return {"actions": len(built["actions"]), "cases": len(built["cases"]), "network": len(built["links"])}
+
+
+def _without_members(case: dict) -> dict:
+    return {k: v for k, v in case.items() if k != "members"}
+
+
+def _file_hash(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def compute(store: Store, settings: Settings, policy: Policy) -> dict:
+    actions, extra = actions_mod.build(store, policy)
+    session_rows = sessions(store)
+    processes = store.rows("SELECT * FROM processes ORDER BY ts, guid")
+    linked = correlate.link_processes(actions, processes)
+    by_id = {a["id"]: a for a in actions}
+    for guid, link in linked.items():
+        # A shell that Sysmon saw starting is execution evidence for a request without a result.
+        action = by_id.get(link["action_id"])
+        if action and link["level"] == "strong":
+            action.setdefault("process_guids", []).append(guid)
+            if action["status"] == "refused":
+                action["status"], action["conflicting_results"] = "started", True
+                action["status_basis"] = "the transcript says it was stopped, but a process with this command started"
+            elif action["status"] == "proposed":
+                action["status"] = "started"
+                action["status_basis"] = "no result is recorded, but process telemetry shows that the shell started"
+    network = store.rows("SELECT * FROM network ORDER BY ts, key")
+    correlate.resolve_names(network)
+    links = correlate.link_network(network, actions, linked, session_rows)
+    ctx = {"network_times": [parse_ts(o["ts"]).timestamp() for o in network]}
+    cases, owner = cases_mod.policy_cases(actions, policy, ctx)
+    findings = store.rows("SELECT * FROM findings ORDER BY ts, key")
+    cases += cases_mod.upstream_cases(findings, actions, owner, ctx)
+    prompts = store.rows("SELECT * FROM events WHERE event_type = 'prompt.user' ORDER BY ts, key")
+    cases += cases_mod.mismatch_cases(prompts, actions, ctx)
+    cases += cases_mod.network_cases(network, links, actions, settings.known_hosts, actions_mod.named_hosts(store))
+    known = {r["key"] for r in store.rows("SELECT key FROM events UNION ALL SELECT key FROM network")}
+    for case in cases:
+        cases_mod.check(case, known)
+    return {"actions": actions, "links": links, "cases": cases, "orphans": extra["orphan_results"]}
+
+
+def sessions(store: Store) -> list[dict]:
+    rows = store.rows(
+        "SELECT session_id AS id, agent, MIN(ts) AS start, MAX(ts) AS end, COUNT(*) AS events,"
+        " MAX(parent_session_id) AS parent FROM events WHERE session_id IS NOT NULL GROUP BY session_id, agent ORDER BY start"
+    )
+    projects: dict[str, str] = {}
+    for r in store.rows(
+        "SELECT session_id, project FROM events WHERE project IS NOT NULL ORDER BY ts, evidence_line, key"
+    ):
+        projects.setdefault(r["session_id"], r["project"])
+    return [{**r, "project": projects.get(r["id"])} for r in rows]
+
+
+# --- cases with the user's feedback -------------------------------------------------------------------
+def with_feedback(store: Store, docs: list[dict]) -> list[dict]:
+    marks = {
+        r["case_id"]: r for r in store.rows("SELECT f.*, c.members FROM feedback f JOIN cases c ON c.id = f.case_id")
+    }
+    for case in docs:
+        mark = marks.get(case["id"])
+        state, note, newer = "open", None, False
+        if mark:
+            state, note = mark["disposition"], mark["note"]
+            # Compare what the case holds, not its dates: an old action can be imported late, and a request
+            # that was open at review time can turn out to have run.
+            newer = not set(json.loads(mark["members"])) <= set(json.loads(mark["seen"]))
+            # "expected" covers future repeats. Any other decision covers only what was reviewed.
+            if newer and state != "expected":
+                state = "open"
+        case["disposition"], case["note"], case["activity_since_review"] = state, note, newer
+    return docs
+
+
+def list_cases(store: Store, state: str | None = None, since: str | None = None) -> list[dict]:
+    docs = store.docs("SELECT doc FROM cases ORDER BY rank DESC, last_ts DESC, id")
+    docs = with_feedback(store, docs)
+    return [
+        c
+        for c in docs
+        if (not state or c["disposition"] == state) and (not since or not c["last_ts"] or c["last_ts"] >= since)
+    ]
+
+
+def set_feedback(store: Store, case_id: str, disposition: str, note: str | None) -> dict:
+    if disposition not in DISPOSITIONS:
+        raise ValueError(f"disposition must be one of {', '.join(DISPOSITIONS)}")
+    case = store.one("SELECT members FROM cases WHERE id = ?", (case_id,))
+    if not case:
+        raise NotFound(case_id)
+    with store.tx() as db:
+        db.execute(
+            "INSERT OR REPLACE INTO feedback VALUES (?,?,?,?,?)",
+            (case_id, disposition, (note or "")[:1000] or None, now_ts(), case["members"]),
+        )
+    return case_detail(store, case_id)
+
+
+def case_detail(store: Store, case_id: str) -> dict:
+    docs = with_feedback(store, store.docs("SELECT doc FROM cases WHERE id = ?", (case_id,)))
+    if not docs:
+        raise NotFound(case_id)
+    case = docs[0]
+    marks = ",".join("?" for _ in case["action_ids"]) or "NULL"
+    case["actions"] = store.docs(f"SELECT doc FROM actions WHERE id IN ({marks}) ORDER BY ts", case["action_ids"])
+    keys = list(dict.fromkeys(k for c in case["claims"] for k in c["evidence"]))
+    case["evidence"] = evidence(store, keys)
+    return case
+
+
+def evidence(store: Store, keys: list[str]) -> list[dict]:
+    marks = ",".join("?" for _ in keys) or "NULL"
+    events = store.rows(
+        "SELECT key, 'transcript' AS origin, source_type, event_type, ts, tool, command, file_path, url, excerpt, outcome,"
+        f" outcome_basis, session_id, evidence_path AS path, evidence_line AS line FROM events WHERE key IN ({marks})",
+        keys,
+    )
+    records = store.rows(
+        "SELECT key, 'network' AS origin, source AS source_type, 'network.connection' AS event_type, ts, host, ip, port, image,"
+        f" session_id, evidence_path AS path, evidence_line AS line FROM network WHERE key IN ({marks})",
+        keys,
+    )
+    return sorted(events + records, key=lambda e: e["ts"] or "")
+
+
+# --- destinations -----------------------------------------------------------------------------------------
+_STAGE = {"mentioned": 0, "requested": 1, "looked_up": 2, "observed": 3}
+
+
+def destinations(store: Store, settings: Settings) -> list[dict]:
+    """Per host and project, how strong the evidence of contact is."""
+    table: dict[tuple, dict] = {}
+
+    def entry(host: str, project: str | None) -> dict:
+        return table.setdefault(
+            (host, project),
+            {"host": host, "project": project, "stage": "mentioned", "first_ts": None, "last_ts": None,
+             "unnamed": False, "statuses": Counter(), "tools": Counter(), "observed": 0, "links": Counter(), "images": Counter()},
+        )  # fmt: skip
+
+    def touch(e: dict, ts: str | None, stage: str) -> None:
+        if ts:
+            e["first_ts"] = min(e["first_ts"] or ts, ts)
+            e["last_ts"] = max(e["last_ts"] or ts, ts)
+        if _STAGE[stage] > _STAGE[e["stage"]]:
+            e["stage"] = stage
+
+    acts = store.docs("SELECT doc FROM actions ORDER BY ts")
+    by_id = {a["id"]: a for a in acts}
+    for a in acts:
+        for h in a["hosts"]:
+            e = entry(h["host"], a["project"])
+            touch(e, a["ts"], h["stage"])
+            e["statuses"][a["status"]] += 1
+            e["tools"][a["tool"] or "?"] += 1
+    projects = {s["id"]: s["project"] for s in sessions(store)}
+    for o in store.rows("SELECT n.*, l.doc AS link FROM network n JOIN links l ON l.network_key = n.key ORDER BY n.ts"):
+        link = json.loads(o["link"])
+        action = by_id.get(link["action_id"])
+        project = action["project"] if action else projects.get(link.get("session_id"))
+        host = link["host"] or o["ip"]
+        if not host or is_loopback(host):
+            continue
+        e = entry(host, project)
+        lookup = o["protocol"] == "dns"
+        touch(e, o["ts"], "looked_up" if lookup else "observed")
+        e["observed"] += not lookup
+        e["unnamed"] = link["host_basis"] in (None, "reverse_dns")
+        e["links"][link["level"]] += 1
+        if o["image"]:
+            e["images"][o["image"].replace("\\", "/").rsplit("/", 1)[-1]] += 1
+    out = [
+        {**e, **{k: dict(e[k]) for k in ("statuses", "tools", "links", "images")},
+         "known": text_matches(e["host"], settings.known_hosts)}
+        for e in table.values()
+    ]  # fmt: skip
+    return sorted(out, key=lambda e: e["last_ts"] or "", reverse=True)
+
+
+BASELINE_SESSIONS = 3
+
+
+def new_destinations(store: Store, settings: Settings, since: str, until: str) -> list[dict]:
+    """Hosts first seen in a project in this period. "New" needs earlier sessions to compare with."""
+    earlier: Counter[str | None] = Counter(s["project"] for s in sessions(store) if s["start"] and s["start"] < since)
+    return [
+        {**d, "baseline_sessions": earlier[d["project"]], "baseline_ok": earlier[d["project"]] >= BASELINE_SESSIONS}
+        for d in destinations(store, settings)
+        if d["project"] and not d["known"] and d["first_ts"] and since <= d["first_ts"] <= until
+        and (d["links"] or set(d["statuses"]) - {"refused"})
+    ]  # fmt: skip
+
+
+def _freshness(store: Store, settings: Settings, imports: list[dict], now: str) -> list[str]:
+    gaps = []
+    scans = {r["source"]: r["finished_at"] for r in imports if r["adapter"] == "numbat" and r["finished_at"]}
+    if old := [ts for ts in scans.values() if ts < shift(now, -86400)]:
+        days = int((parse_ts(now) - parse_ts(min(old))).total_seconds() // 86400)
+        which = (
+            "The last scan of transcripts was"
+            if len(scans) == 1
+            else f"{len(old)} of {len(scans)} sources were last scanned"
+        )
+        gaps.append(
+            f"{which} {plural(days, 'day')} ago{' or less' if len(old) > 1 else ''}. Later activity there is missing."
+        )
+    meta = {
+        r["key"]: json.loads(r["value"])
+        for r in store.rows("SELECT * FROM meta WHERE key IN ('analyzed_at', 'policy_files')")
+    }
+    finished = [r["finished_at"] for r in imports if r["finished_at"]]
+    if finished and max(finished) > meta.get("analyzed_at", ""):
+        gaps.append(
+            "Some imported records have not been analyzed yet, so results are out of date. Check the policy file for errors."
+        )
+    elif any(_file_hash(Path(p)) != digest for p, digest in meta.get("policy_files", {}).items()):
+        gaps.append("A policy file changed after the last analysis, so results follow the previous version.")
+    return gaps
+
+
+def _unclear_records(store: Store) -> list[tuple[int, str]]:
+    def count(sql: str) -> int:
+        return store.one(sql)["n"]
+
+    return [
+        (count("SELECT COUNT(*) AS n FROM events WHERE ts IS NULL"), "without a usable time. Totals leave them out; cases do not."),
+        (count("SELECT COUNT(*) AS n FROM events WHERE json_extract(facts, '$.partial')"),
+         "with a command too long or unusual to be read completely, so a rule may have missed something."),
+        (count("SELECT COUNT(*) AS n FROM (SELECT 1 FROM events WHERE event_type NOT LIKE 'session.%'"
+               " GROUP BY agent, source_type, session_id, event_id HAVING COUNT(*) > 1)"),
+         "with more than one version: a transcript was edited, or two copies disagree. All versions are kept."),
+        (count("SELECT COUNT(*) AS n FROM (SELECT 1 FROM processes GROUP BY guid HAVING COUNT(*) > 1)"),
+         "of a process start that contradict each other, so nothing is linked through that process."),
+    ]  # fmt: skip
+
+
+# --- coverage and briefing ---------------------------------------------------------------------------------
+def coverage(store: Store, settings: Settings, now: str | None = None) -> dict:
+    """What was and was not visible. Shown next to every summary."""
+    latest = store.rows(
+        "SELECT * FROM imports WHERE id IN (SELECT MAX(id) FROM imports GROUP BY adapter, source) ORDER BY id DESC"
+    )
+    for r in latest:
+        r["diagnostics"] = json.loads(r["diagnostics"])
+    span = store.one("SELECT MIN(ts) AS start, MAX(ts) AS end, COUNT(DISTINCT session_id) AS sessions FROM events")
+    net = store.one("SELECT MIN(ts) AS start, MAX(ts) AS end, COUNT(*) AS records FROM network")
+    procs = store.one("SELECT COUNT(*) AS records FROM processes")
+    levels = {r["level"]: r["n"] for r in store.rows("SELECT level, COUNT(*) AS n FROM links GROUP BY level")}
+    unnamed = store.one(
+        "SELECT COUNT(*) AS n FROM links WHERE json_extract(doc, '$.host_basis') IS NULL"
+        " OR json_extract(doc, '$.host_basis') = 'reverse_dns'"
+    )["n"]
+    orphans = store.one("SELECT value FROM meta WHERE key = 'orphan_results'")
+    orphan_count = len(json.loads(orphans["value"])) if orphans else 0
+    no_result = store.one("SELECT COUNT(*) AS n FROM actions WHERE status = 'proposed'")["n"]
+    gaps = []
+    if not span["sessions"]:
+        gaps.append("No agent sessions have been imported.")
+    for r in latest:
+        if r["status"] != "complete":
+            count = sum(d["level"] != "info" for d in r["diagnostics"])
+            gaps.append(
+                f"The last {r['adapter']} import was {r['status']}: {plural(count, 'problem')}. The Coverage view names the source."
+            )
+    gaps += _freshness(store, settings, latest, now or now_ts())
+    if not net["records"]:
+        gaps.append("No network telemetry. Hosts below were named or requested by the agent, not observed.")
+    if not procs["records"]:
+        gaps.append("No process telemetry. Actions of child processes are not visible.")
+    if orphan_count:
+        gaps.append(
+            f"{plural(orphan_count, 'result')} without a matching request: part of a transcript is missing or past the retention period."
+        )
+    if unnamed:
+        gaps.append(
+            f"{plural(unnamed, 'connection')} known only by address, so not compared with the hosts in commands."
+            " Sysmon event 22 supplies the names."
+        )
+    for count, text in _unclear_records(store):
+        if count:
+            gaps.append(f"{plural(count, 'record')} {text}")
+    if no_result:
+        gaps.append(f"{plural(no_result, 'request')} without a recorded result.")
+    gaps.append("Not covered at all: hosted sessions, remote MCP server activity, and other agents.")
+    return {
+        "period": {"start": span["start"], "end": span["end"]},
+        "sessions": span["sessions"],
+        "network": net,
+        "processes": procs["records"],
+        "links": levels,
+        "imports": latest,
+        "gaps": gaps,
+        "retention_days": settings.retention_days,
+        "simulated": settings.simulated,
+    }
+
+
+def permission_review(store: Store) -> list[dict]:
+    row = store.one("SELECT value FROM meta WHERE key = 'permission_review'")
+    return json.loads(row["value"]) if row else []
+
+
+def briefing(store: Store, settings: Settings, days: float = 1, now: str | None = None) -> dict:
+    now = now or now_ts()
+    since, before = shift(now, -86400 * days), shift(now, -2 * 86400 * days)
+    acts = store.docs("SELECT doc FROM actions WHERE ts >= ? AND ts <= ? ORDER BY ts", (before, now))
+    current = [a for a in acts if a["ts"] >= since]
+    previous = [a for a in acts if a["ts"] < since]
+    found = [c for c in list_cases(store, since=since)]
+    fresh = new_destinations(store, settings, since, now)
+    per_agent: dict[str, Counter] = defaultdict(Counter)
+    for a in current:
+        per_agent[a["agent"]][a["status"]] += 1
+    return {
+        "simulated": settings.simulated,
+        "from": since,
+        "to": now,
+        "totals": _totals(current),
+        "previous_totals": _totals(previous),
+        "by_agent": {k: dict(v) for k, v in per_agent.items()},
+        "cases": [c for c in found if c["disposition"] in ("open", "confirmed")],
+        "set_aside": sum(c["disposition"] not in ("open", "confirmed") for c in found),
+        "new_destinations": fresh,
+        "coverage": coverage(store, settings, now),
+        "permissions": permissions.summary(permission_review(store)),
+    }
+
+
+def _totals(items: list[dict]) -> dict:
+    return {
+        "actions": len(items),
+        "sessions": len({a["session_id"] for a in items}),
+        "ran": sum(a["status"] in actions_mod.RAN for a in items),
+        "refused": sum(a["status"] == "refused" for a in items),
+        "no_result": sum(a["status"] == "proposed" for a in items),
+        "outside_project": sum(bool(a["outside_project"]) for a in items),
+    }
