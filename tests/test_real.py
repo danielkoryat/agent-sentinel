@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import click
 import pytest
 from conftest import FIXTURE, REAL_ENV, call, ingest, real_numbat, record, result
 from typer.testing import CliRunner
@@ -73,7 +74,7 @@ def test_command_line(demo_home, tmp_path):
 
 def test_scan_needs_a_named_source(tmp_path):
     r = CliRunner().invoke(cli.app, ["--home", str(tmp_path / "h"), "scan"])
-    assert r.exit_code == 2 and "--claude" in r.output
+    assert r.exit_code == 2 and "--claude" in click.unstyle(r.output)
 
 
 def test_demo_does_not_delete_a_foreign_folder(tmp_path, monkeypatch):
