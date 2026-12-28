@@ -194,6 +194,10 @@ def host_of(url: str | None) -> str | None:
         return None
 
 
+# Endings that are no top-level domain. `.md`, `.py`, `.sh` and `.zip` are, so those stay.
+_NO_HOST = re.compile(
+    r"\.(?:\d+|jar|go|js|ts|json|txt|log|csv|html?|xml|ya?ml|toml|png|jpe?g|gif|svg|pdf|docx?|xlsx?|pptx?|exe|dll|whl|gz)$"
+)
 _HOST_ARGUMENT = re.compile(
     r"(?:[^\s/@]+@)?(\[[0-9a-f:.]+\]|[\w-]+(?:\.[\w-]+)+\.?|localhost)(?::\d+)?(?:[/?#]\S*)?", re.IGNORECASE
 )
@@ -202,7 +206,10 @@ _HOST_ARGUMENT = re.compile(
 def host_argument(word: str) -> str | None:
     """The host in an argument such as `user@api.x.test:443/v1`, where a program expects one."""
     match = _HOST_ARGUMENT.fullmatch(word)
-    return norm_host(match.group(1).strip("[]")) if match else None
+    host = norm_host(match.group(1).strip("[]")) if match else None
+    if host and norm_ip(host) is None and _NO_HOST.search(host):
+        return None  # a version such as 2.2.1, or a file
+    return host
 
 
 def hosts_in_text(text: str) -> list[str]:

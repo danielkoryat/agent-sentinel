@@ -41,22 +41,22 @@ class Engine:
 
     # --- collecting ---------------------------------------------------------------------------------
     @locked
-    def scan(self, kind: str, value: str) -> dict:
+    def scan(self, kind: str, value: str, full: bool = False) -> dict:
         if kind == "path":
             value = str(Path(value).expanduser().resolve())
             if not Path(value).exists():
                 raise FileNotFoundError(value)
-        result = numbat.scan(self.store, self.settings, kind, value)
+        result = numbat.scan(self.store, self.settings, kind, value, full)
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO sources(kind, value, added_at) VALUES (?,?,?)", (kind, value, now_ts()))
         self.refresh()
         return _import_doc(result)
 
     @locked
-    def rescan(self) -> list[dict]:
+    def rescan(self, full: bool = False) -> list[dict]:
         """Scan again only what the user configured earlier from the command line."""
         results = [
-            _import_doc(numbat.scan(self.store, self.settings, s["kind"], s["value"]))
+            _import_doc(numbat.scan(self.store, self.settings, s["kind"], s["value"], full))
             for s in self.store.rows("SELECT kind, value FROM sources ORDER BY id")
         ]
         self.refresh()

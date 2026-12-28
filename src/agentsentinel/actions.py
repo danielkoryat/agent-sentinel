@@ -47,6 +47,8 @@ def build(store: Store, policy: Policy) -> tuple[list[dict], dict]:
             projects.setdefault(e["session_id"], e["project"])
         if e["event_type"] in RESULT_TYPES and e["call_id"]:
             results[(e["agent"], e["call_id"])].append(e)
+        elif e["event_type"] == "network.indicator" and e["actor"] == "system" and not e["tool"] and not e["call_id"]:
+            continue  # an address in the session's own metadata, such as the link of a pull request
         elif e["event_type"] in REQUEST_TYPES:
             target = e["file_path"] or e["url"] or ""
             # A call id is unique per agent, so the same call seen by a hook and in a transcript, or

@@ -43,7 +43,7 @@ the hash taken at import. It is shown, not stored.
 
 ## What it cannot see
 
-- **Other agents.** Only Claude Code has been tested, with simulated transcripts. Numbat also reads other
+- **Other agents.** Only Claude Code has been tested. Numbat also reads other
   agents, but their results are not verified here.
 - **Hosted sessions** and anything a remote MCP server does.
 - **What was sent.** A connection never shows its content.
@@ -59,6 +59,8 @@ the hash taken at import. It is shown, not stored.
 - **Unusual commands.** What the parser cannot read is split at separators as a fallback, and counted as a gap.
 - **Who approved a call.** The transcript does not record it.
 - **Deleted transcripts.** Claude Code removes them after 30 days by default.
+- **Edits that keep a file's size and time.** Later scans skip files that look unchanged, and files not
+  modified within the retention period. `scan --full` reads unchanged files again.
 
 Claude Code's transcript format is internal and changes between versions. Records that cannot be read are
 counted and reported, but a changed meaning could go unnoticed. The phrases that mark a refused call are

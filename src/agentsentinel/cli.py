@@ -78,17 +78,18 @@ def scan(
         list[Path] | None, typer.Option(help="Folder that contains a .claude directory. Repeatable.")
     ] = None,
     claude: Annotated[bool, typer.Option("--claude", help="Read this user's own Claude Code transcripts.")] = False,
+    full: Annotated[bool, typer.Option("--full", help="Read unchanged files again as well.")] = False,
 ) -> None:
     """Import transcripts through Numbat. Reads only what you name here; later scans repeat it."""
     engine = _engine()
     if not path and not claude and not engine.store.one("SELECT 1 AS x FROM sources"):
         raise typer.BadParameter("name a source: --claude for your own transcripts, or --path FOLDER")
     for p in path or []:
-        _show_import(engine.scan("path", str(p)))
+        _show_import(engine.scan("path", str(p), full))
     if claude:
-        _show_import(engine.scan("agent", "claude"))
+        _show_import(engine.scan("agent", "claude", full))
     if not path and not claude:
-        for r in engine.rescan():
+        for r in engine.rescan(full):
             _show_import(r)
 
 

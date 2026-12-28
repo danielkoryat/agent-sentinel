@@ -77,6 +77,8 @@ class Store:
             )
         if version == 0:
             self.db.executescript(f"BEGIN; {_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+        # Every imported event looks for other versions of itself.
+        self.db.execute("CREATE INDEX IF NOT EXISTS events_id ON events(event_id)")
 
     def close(self) -> None:
         self.db.close()

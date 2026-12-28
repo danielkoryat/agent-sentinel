@@ -29,6 +29,9 @@ uv run agentsentinel serve          # opens the web UI
 ```
 
 `scan` reads only the sources you name. Later scans, and the **Scan again** button, repeat those sources.
+
+The first scan of several gigabytes takes minutes and uses up to six Numbat processes. Later scans with
+`--claude` read only sessions whose files changed; `scan --full` reads all of them again.
 Data goes to `%LOCALAPPDATA%\AgentSentinel` and is deleted after 30 days.
 
 Optional, each from a file that you export yourself:

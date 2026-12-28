@@ -113,7 +113,7 @@ def parse(line: str, dialect: str = "bash", depth: int = 0) -> Parsed:
         found, masked, extra = _walk(root, source, dialect, depth, certain=not (broken or cut))
         if broken:
             # One odd character must not hide every command on the line.
-            pieces, masked, more = _flat(text, dialect, depth)
+            pieces, _, more = _flat(_without_documents(text) if dialect == "bash" else text, dialect, depth)
             known = {c.text for c in found}
             found += [c for c in pieces if c.text not in known]
             extra = extra.merge(more)
@@ -310,7 +310,15 @@ def _raw_words(
         n for c in node.children if c.type not in ("command_name", "command_name_expr") for n in _command_names(c)
     )
     if dialect != "powershell":
-        spans = [(c.start_byte, c.end_byte) for c in node.children if c.is_named and c.type not in _SKIP]
+        spans: list[tuple[int, int]] = []
+        for c in node.children:
+            if not c.is_named or c.type in _SKIP:
+                continue
+            if spans and spans[-1][1] == c.start_byte:
+                # The grammar cuts `$A/$b.txt` in two. Nothing stands between the parts, so it is one word.
+                spans[-1] = (spans[-1][0], c.end_byte)
+            else:
+                spans.append((c.start_byte, c.end_byte))
         return [(a, b, source[a:b].decode("utf-8", "replace")) for a, b in spans], inner, []
     # The PowerShell grammar splits words such as `--for""ce` and `a,b`, so its words are read here.
     first = next((c for c in node.children if c.type in ("command_name", "command_name_expr")), None)
@@ -377,6 +385,21 @@ def _assemble(source: bytes, ranges: list[tuple[int, int, str]]) -> str:
         out += [redact(source[at:start].decode("utf-8", "replace"))[0] or "", masked]
         at = end
     return "".join(out) + (redact(source[at:].decode("utf-8", "replace"))[0] or "")
+
+
+_DOCUMENT = re.compile(
+    r"^(?P<line>[^\n]*?<<-?[ \t]*(['\"])(?P<end>\w{1,60})\2[^\n]*\n)(?P<body>.*?)(?:^[ \t]*(?P=end)[ \t]*$|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_TAKES_TEXT = re.compile(
+    r"(?:^|[;&|(]|\bthen|\bdo)\s*(?:cat|tee|git|python3?|node|\S*/python3?(?:\.exe)?)\b[^;&|]*<<[^|]*$"
+)
+
+
+def _without_documents(text: str) -> str:
+    """Drop quoted here-documents given to a program that does not run them as shell commands. The syntax
+    tree makes this distinction itself; a line without a usable tree needs it here."""
+    return _DOCUMENT.sub(lambda m: m["line"] if _TAKES_TEXT.search(m["line"].rstrip()) else m.group(0), text)
 
 
 # --- lines without a usable syntax tree ---------------------------------------------------------------
@@ -856,7 +879,9 @@ def _paths(command: Command) -> list[str]:
     """Files that a command names as input. Naming a file is not proof that it was read."""
     found: list[str] = []
     if command.name in _READERS:
-        for arg in command.args:
+        for previous, arg in zip(("", *command.args), command.args, strict=False):
+            if command.name == "scp" and previous == "-i":
+                continue  # the key to log in with. It is used, not copied.
             value = re.sub(r"^[^=:]*[=:]?", "", arg) if arg.startswith("-") else arg
             if command.name in _COPY_REMOTE and re.match(r"[^\s/\\:-][^\s/\\:]+:", arg):
                 continue  # a file on another computer

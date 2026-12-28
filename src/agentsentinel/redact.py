@@ -1,7 +1,8 @@
 """Best-effort secret masking, applied before anything is persisted.
 
 Token formats come from Yelp's detect-secrets. Its entropy detectors are left out on purpose: they
-flag commit hashes and file digests, which are useful evidence. The patterns below add assignment
+flag commit hashes and file digests, which are useful evidence. `_mask_random` covers long generated
+words instead. The patterns below add assignment
 and header forms. Numbat has already masked what it exports; this pass also covers sources Numbat
 never sees, such as Sysmon command lines. Pattern matching cannot recognise every secret.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import re
 from functools import cache
+from itertools import pairwise
 
 MASK = "[redacted]"
 
@@ -207,6 +209,22 @@ def _mask_value(key: str, value: str) -> str:
     return MASK
 
 
+_LONG = re.compile(r"(?<![\w/.+=%-])[A-Za-z0-9_-]{32,128}(?![\w/.+=-])")
+
+
+def _mask_random(match: re.Match[str]) -> str:
+    """Hide a long word that looks generated, whatever stands in front of it: `c["key"] = "..."` names
+    nothing that a pattern could rely on. Commit hashes, digests and UUIDs have only one letter case, and
+    a name such as Win32_PerfFormattedData changes between kinds of characters far less often."""
+    word = match.group(0)
+    kinds = ["d" if c.isdigit() else "u" if c.isupper() else "l" for c in word if c.isalnum()]
+    if not {"d", "u", "l"} <= set(kinds):
+        return word
+    # A capital followed by a small letter starts a word in any name, so it says nothing.
+    changes = sum(a != b and (a, b) != ("u", "l") for a, b in pairwise(kinds))
+    return MASK if changes >= len(kinds) * 0.25 else word
+
+
 def _mask_assignments(text: str) -> str:
     out, done = [], 0
     for key in _KEY.finditer(text):
@@ -258,7 +276,7 @@ def redact(text: str | None) -> tuple[str | None, bool]:
         out = pattern.sub(MASK, out)
     for pattern in [_QUOTED_HEADER, *_IN_URL, *_AFTER_PREFIX]:
         out = pattern.sub(lambda m: m.group(1) + MASK, out)
-    out = _mask_assignments(out)
+    out = _LONG.sub(_mask_random, _mask_assignments(out))
     return out, MASK in out
 
 

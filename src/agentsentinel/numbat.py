@@ -10,15 +10,18 @@ import hashlib
 import io
 import json
 import os
+import queue
 import re
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import urllib.request
 import zipfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import Settings
@@ -32,6 +35,8 @@ SCHEMA = "0.5.0"
 _URL = f"https://github.com/perplexityai/numbat/releases/download/v{VERSION}/numbat_{VERSION}_windows_amd64.zip"
 _ZIP_SHA256 = "a0880db223f78b0822dadad395c2e451cc7ed3bd32898ea5aaab243e7a092675"
 
+WORKERS = 6  # Numbat processes at a time
+READER = 2  # increase when stored rows change, so that unchanged files are read again
 COMMAND_LIMIT, EXCERPT_LIMIT, PATH_LIMIT = 2000, 240, 1000
 REQUEST_TYPES = {
     "command.exec": "command",
@@ -86,35 +91,182 @@ def version(binary: Path) -> tuple[str, str]:
     return match.group(1), match.group(2)
 
 
-def scan(store: Store, settings: Settings, kind: str, value: str) -> dict:
-    """Scan one configured source: kind is 'path' (a directory) or 'agent' (Numbat's own discovery)."""
+def scan(store: Store, settings: Settings, kind: str, value: str, full: bool = False) -> dict:
+    """Scan one configured source: kind is 'path' (a directory) or 'agent' (Numbat's own discovery).
+
+    Claude Code's own transcripts can take gigabytes, and Numbat reads all of them on one core each time.
+    They are therefore split by session, read by several Numbat processes, and skipped while unchanged."""
     binary = find(settings)
     tool_version, schema = version(binary)
     if schema != SCHEMA:
         raise NumbatError(f"Numbat {tool_version} emits schema {schema}; this version of AgentSentinel reads {SCHEMA}")
-    args = [
-        str(binary),
-        "scan",
-        f"--{kind}",
-        value,
-        "--emit",
-        "events",
-        "--emit",
-        "findings",
-        "--content",
-        "full",
-    ]
-    # Diagnostics go to a file: reading two pipes in turn can deadlock.
-    with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors)
-        try:
-            with process.stdout:
-                result = ingest(store, settings, process.stdout, f"{kind}:{value}", tool_version, errors, process.wait)
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+    source = f"{kind}:{value}"
+    sessions = claude_sessions() if (kind, value) == ("agent", "claude") else None
+    if sessions is None:
+        run = _Run(binary, [[f"--{kind}", value]])
+        return ingest(store, settings, run.lines(), source, tool_version)
+
+    oldest = (parse_ts(now_ts()) - _days(settings.retention_days)).timestamp()
+    # Another version may read the same file differently, and a longer retention needs older records.
+    reader = f"{tool_version}/{READER}/{settings.retention_days}"
+    row = store.one("SELECT value FROM meta WHERE key = ?", (f"files:{source}",))
+    known = json.loads(row["value"]) if row and not full else {}
+    known = known["sessions"] if known.get("reader") == reader else {}
+    seen, kept, todo = {}, [], {}
+    for name, files in sessions.items():
+        state = [[str(f), info.st_size, info.st_mtime_ns] for f, info in files]
+        if name in known and known[name]["files"] == state:
+            seen[name] = known[name]
+            kept += known[name]["problems"]
+        elif max(info.st_mtime for _, info in files) >= oldest:
+            todo[name] = state
+    batches = _batches(todo)
+    run = _Run(binary, [[x for name in names for f in todo[name] for x in ("--path", f[0])] for names in batches])
+    # What could not be read in an unchanged file is still missing.
+    result = ingest(store, settings, run.lines(), source, tool_version, kept)
+    for number, names in enumerate(batches):
+        if number not in run.failed:
+            for name in names:
+                files = {f[0] for f in todo[name]}
+                problems = [p for p in run.problems if any(f in p["message"].replace("\\\\", "\\") for f in files)]
+                seen[name] = {"files": todo[name], "problems": problems[:20]}
+    with store.tx() as db:
+        value = json.dumps({"reader": reader, "sessions": seen})
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (f"files:{source}", value))
     return result
+
+
+def claude_sessions() -> dict[str, list] | None:
+    """The files of Claude Code's sessions, each with those of its subagents: some rules look at a whole
+    session. None when the folder is not where it normally is; then Numbat searches by itself."""
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    if not (root / "projects").is_dir():
+        return None
+    sessions: dict[str, list] = {}
+    for file in [root / "history.jsonl", *sorted((root / "projects").rglob("*.jsonl"))]:
+        try:
+            info = file.stat()
+        except OSError:
+            continue  # deleted meanwhile, or there is no history
+        name = "/".join(file.relative_to(root).with_suffix("").parts[:3])
+        sessions.setdefault(name, []).append((file, info))
+    return sessions
+
+
+def _batches(sessions: dict[str, list]) -> list[list[str]]:
+    """Group sessions into runs of a moderate size. A Windows command line holds 32,767 characters."""
+    batches: list[list[str]] = []
+    size = length = 0
+    for name in sorted(sessions, key=lambda n: -sum(f[1] for f in sessions[n])):
+        files = sessions[name]
+        more, longer = sum(f[1] for f in files), sum(len(f[0]) + 12 for f in files)
+        if not batches or size + more > 60_000_000 or length + longer > 24_000:
+            batches.append([])
+            size = length = 0
+        batches[-1].append(name)
+        size, length = size + more, length + longer
+    return batches
+
+
+class _Run:
+    """Several Numbat processes whose records arrive as one stream with one summary."""
+
+    def __init__(self, binary: Path, targets: list[list[str]]) -> None:
+        self.binary, self.targets = binary, targets
+        self.failed: set[int] = set()
+        self.problems: list[dict] = []
+        self._status: set[str] = set()
+        self._queue: queue.Queue = queue.Queue(maxsize=64)
+        self._stop = threading.Event()
+
+    def lines(self) -> Iterable[bytes]:
+        workers = min(WORKERS, max(1, (os.cpu_count() or 2) // 2))
+        with ThreadPoolExecutor(workers) as pool:
+            jobs = [pool.submit(self._read, i, target) for i, target in enumerate(self.targets)]
+            try:
+                for _ in jobs:
+                    while (block := self._queue.get()) is not None:
+                        yield from block
+                for job in jobs:
+                    job.result()
+            finally:
+                self._stop.set()
+                for job in jobs:
+                    job.cancel()
+                while not all(job.done() for job in jobs):  # a worker may wait for room in the queue
+                    try:
+                        self._queue.get(timeout=0.1)
+                    except queue.Empty:
+                        pass
+        for problem in self.problems:
+            yield json.dumps({"record_type": "diagnostic", "schema_version": SCHEMA, **problem}).encode()
+        status = next((s for s in self._status if s != "complete"), "complete")
+        if "error" in self._status or self.failed:
+            status = "error"
+        yield json.dumps({"record_type": "scan_summary", "schema_version": SCHEMA, "status": status}).encode()
+
+    def _read(self, number: int, target: list[str]) -> None:
+        summary, block = None, []
+        try:
+            args = [str(self.binary), "scan", *target, "--emit", "events", "--emit", "findings", "--content", "full"]
+            # Diagnostics go to a file: reading two pipes in turn can deadlock.
+            with tempfile.TemporaryFile() as errors:
+                process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors)
+                try:
+                    with process.stdout:
+                        for line in process.stdout:
+                            if self._stop.is_set():
+                                return
+                            if len(line) < 10_000 and b'"scan_summary"' in line:
+                                record = json.loads(line)
+                                if record.get("record_type") == "scan_summary":
+                                    summary = record["status"]
+                                    continue
+                            block.append(line)
+                            if len(block) >= 200:
+                                self._queue.put(block)
+                                block = []
+                    code = process.wait()
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                errors.seek(0)
+                for raw in errors:
+                    try:
+                        _keep_problem(self.problems, json.loads(raw))
+                    except (ValueError, AttributeError):
+                        self._problem(raw.decode("utf-8", "replace"))
+            if summary is None:
+                self._problem("the record stream ended without a scan summary")
+            if summary is None or code != 0:
+                self.failed.add(number)
+            self._status.add(summary or "error")
+        except Exception as error:  # noqa: BLE001 - reported as a failed import, never lost in a thread
+            self.failed.add(number)
+            self._problem(f"{type(error).__name__}: {error}")
+        finally:
+            self._queue.put(block)
+            self._queue.put(None)
+
+    def _problem(self, message: str) -> None:
+        self.problems.append({"level": "error", "message": clean(message, 300)[0]})
+
+
+_PLACE = re.compile(r"""["']?[A-Za-z]:[\\/].*?\.jsonl["']?(?::(\d+))?|\bevent \S+#\d+""")
+
+
+def _condense(problems: list[dict]) -> list[dict]:
+    """One entry per kind of problem, with how often it occurred and where first. Thousands of equal
+    warnings would otherwise hide the single one that matters."""
+    kinds: dict[tuple, list[str]] = {}
+    for p in problems:
+        kinds.setdefault((p["level"], _PLACE.sub("…", p["message"]).strip("…: ")), []).append(p["message"])
+    out = [
+        {"level": level, "message": found[0] if len(found) == 1 else f"{kind} ({len(found)} times, first: {found[0]})"}
+        for (level, kind), found in kinds.items()
+    ]
+    return sorted(out, key=lambda p: p["level"] != "error")
 
 
 # --- ingestion --------------------------------------------------------------------------------------
@@ -124,23 +276,21 @@ def ingest(
     lines: Iterable[bytes | str],
     source: str,
     tool_version: str | None = None,
-    diagnostics_file=None,
-    wait=None,
+    problems: Iterable[dict] = (),
 ) -> dict:
     """Store one record stream. A stream that breaks half way keeps what arrived and says so."""
     started = now_ts()
     cutoff = fmt_ts(parse_ts(started) - _days(settings.retention_days))
     hashes = LineHashes()
     try:
-        return _ingest(store, lines, source, tool_version, diagnostics_file, wait, started, cutoff, hashes)
+        return _ingest(store, lines, source, tool_version, list(problems), started, cutoff, hashes)
     except Exception as error:
         store.failed_import("numbat", source, error, started)
         raise
 
 
-def _ingest(store, lines, source, tool_version, diagnostics_file, wait, started, cutoff, hashes) -> dict:
+def _ingest(store, lines, source, tool_version, problems, started, cutoff, hashes) -> dict:
     counts: Counter[str] = Counter()
-    problems: list[dict] = []
     status = None
     with store.tx() as db:
         import_id = db.execute(
@@ -156,10 +306,10 @@ def _ingest(store, lines, source, tool_version, diagnostics_file, wait, started,
                 if record.get("schema_version") != SCHEMA:
                     raise ValueError(f"unsupported schema {record.get('schema_version')!r}")
                 if kind == "event":
-                    row = event_row(record, hashes)
-                    if row["ts"] and row["ts"] < cutoff:
+                    if (ts := norm_ts(record.get("timestamp"))) and ts < cutoff:
                         counts["expired"] += 1
                         continue
+                    row = event_row(record, hashes)
                     if _other_version(store, row):
                         counts["changed"] += 1
                     counts[store.upsert("events", "key", row, import_id, "key")] += 1
@@ -183,26 +333,16 @@ def _ingest(store, lines, source, tool_version, diagnostics_file, wait, started,
                 problems.append(
                     {"level": "error", "message": f"record rejected: {type(error).__name__}: {error}"[:300]}
                 )
-        code = wait() if wait else 0
-        if diagnostics_file is not None:
-            diagnostics_file.seek(0)
-            for raw in diagnostics_file:
-                try:
-                    _keep_problem(problems, json.loads(raw))
-                except (ValueError, AttributeError):
-                    problems.append({"level": "error", "message": clean(raw.decode("utf-8", "replace"), 300)[0]})
         if status is None:
             status = "error"
             problems.append({"level": "error", "message": "the record stream ended without a scan summary"})
-        elif code != 0:
-            status = "error"
         elif problems and status == "complete":
             # Numbat reports "complete" even when it skipped malformed lines.
             status = "partial"
         db.execute(
             "UPDATE imports SET finished_at=?, status=?, new=?, duplicate=?, changed=?, expired=?, diagnostics=? WHERE id=?",
             (now_ts(), status, counts["new"], counts["duplicate"], counts["changed"], counts["expired"],
-             json.dumps(problems[:200]), import_id),
+             json.dumps(_condense(problems)[:200]), import_id),
         )  # fmt: skip
     return store.one("SELECT * FROM imports WHERE id = ?", (import_id,))
 
@@ -234,21 +374,25 @@ class LineHashes:
     once, while the hash of one line keeps proving that the cited record is unchanged."""
 
     def __init__(self) -> None:
-        self._path: str | None = None
-        self._hashes: list[str] = []
+        self._files: OrderedDict[str, list[str]] = OrderedDict()
 
     def get(self, path: str | None, line: int | None) -> str | None:
         if not path or not line:
             return None
-        if path != self._path:
-            self._path, self._hashes = path, []
+        if path not in self._files:
+            hashes = []
             try:
                 if path.endswith(".jsonl"):
                     with open(path, "rb") as file:
-                        self._hashes = [hashlib.sha256(x.rstrip(b"\r\n")).hexdigest() for x in file]
+                        hashes = [hashlib.sha256(x.rstrip(b"\r\n")).hexdigest() for x in file]
             except OSError:
                 pass
-        return self._hashes[line - 1] if 0 < line <= len(self._hashes) else None
+            self._files[path] = hashes
+            if len(self._files) > 2 * WORKERS:  # records of several files arrive in turns
+                self._files.popitem(last=False)
+        self._files.move_to_end(path)
+        hashes = self._files[path]
+        return hashes[line - 1] if 0 < line <= len(hashes) else None
 
 
 def finding_row(record: dict) -> dict:
@@ -337,9 +481,18 @@ def event_row(record: dict, hashes: LineHashes) -> dict:
     }
 
 
-_REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|\Z)", re.DOTALL)
+# Claude Code stores its own messages as prompts of the user. They are no requests.
+_REMINDER = re.compile(
+    r"<(system-reminder|task-notification|local-command-stdout|artifact-content-authored-by-others|agent-message[^>]{0,200})>.*?(?:</(?:system-reminder|task-notification|local-command-stdout"
+    r"|artifact-content-authored-by-others|agent-message)>|\Z)"
+    r"|^\s*(?:This session is being continued from a previous conversation|Base directory for this skill:).*",
+    re.DOTALL,
+)
 _READ_ONLY = re.compile(
-    r"\b(?:read[- ]only|review only|only review|analy[sz]e only|no (?:code )?changes"
+    # "the read-only profile" describes a thing; "read-only." and "this is a read-only review" are requests.
+    r"(?<![\w-])read[- ]only(?=\s*(?:[.,;:!)\n]|\Z|(?:please|review|task|mode|investigation|analysis|research|audit"
+    r"|everywhere)\b))"
+    r"|\b(?:review only|only review|analy[sz]e only|no (?:code )?changes"
     r"|(?:do not|don't|dont|without) (?:chang|modify|edit|writ|touch)(?:e|es|ing|ting)?)\b"
     r"|בלי לשנות|אל תשנה|קריאה בלבד|רק (?:לקרוא|תקרא|סקירה)",
     re.IGNORECASE,
