@@ -53,11 +53,23 @@ CREATE TABLE feedback(case_id TEXT PRIMARY KEY, disposition TEXT NOT NULL, note 
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-# `contacts` is derived from the actions. `decisions` belongs to the user, like `feedback`.
+# `contacts` is derived from the actions. `approvals` and `sightings` come from the second reader of transcripts and
+# are replaced file by file. `decisions` and `marks` belong to the user, like `feedback`.
 _ADDED = """
 CREATE TABLE IF NOT EXISTS contacts(action_id TEXT NOT NULL, party TEXT NOT NULL, host TEXT, flow TEXT NOT NULL, via TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS contacts_party ON contacts(party, action_id);
 CREATE TABLE IF NOT EXISTS decisions(party TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS files_read(path TEXT PRIMARY KEY, source TEXT NOT NULL, size INTEGER, mtime INTEGER, reader INTEGER);
+CREATE TABLE IF NOT EXISTS approvals(call_id TEXT PRIMARY KEY, path TEXT NOT NULL, decision TEXT, approver TEXT NOT NULL, detail TEXT);
+CREATE INDEX IF NOT EXISTS approvals_path ON approvals(path);
+CREATE TABLE IF NOT EXISTS sightings(fingerprint TEXT NOT NULL, kind TEXT NOT NULL, hint TEXT, path TEXT NOT NULL, session_id TEXT,
+  place TEXT NOT NULL, call_id TEXT, line INTEGER, count INTEGER NOT NULL, modified TEXT NOT NULL, ts TEXT, project TEXT, origin TEXT);
+CREATE INDEX IF NOT EXISTS sightings_path ON sightings(path);
+CREATE TABLE IF NOT EXISTS inventory(key TEXT PRIMARY KEY, hash TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS accepted(key TEXT PRIMARY KEY, hash TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS marks(key TEXT PRIMARY KEY, state TEXT NOT NULL, note TEXT, seen TEXT, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS steps(key TEXT PRIMARY KEY, title TEXT NOT NULL, area TEXT NOT NULL, severity TEXT NOT NULL, first_seen TEXT NOT NULL,
+  closed_at TEXT);
 """
 
 OBSERVATION_TABLES = ("events", "findings", "network", "processes")
@@ -154,6 +166,13 @@ class Store:
                     "feedback",
                     "contacts",
                     "decisions",
+                    "marks",
+                    "inventory",
+                    "accepted",
+                    "steps",
+                    "approvals",
+                    "sightings",
+                    "files_read",
                     "imports",
                     "sources",
                     "permissions",
@@ -161,6 +180,7 @@ class Store:
                 ):
                     db.execute(f"DELETE FROM {table}")
             else:
+                db.execute("DELETE FROM sightings WHERE modified < ?", (before,))
                 latest = "SELECT MAX(id) FROM imports GROUP BY adapter, source"
                 db.execute(f"DELETE FROM imports WHERE started_at < ? AND id NOT IN ({latest})", (before,))
         if before is None or sum(counts.values()):

@@ -102,14 +102,17 @@ def compute(store: Store, settings: Settings, policy: Policy) -> dict:
     cases += cases_mod.network_cases(network, links, actions, settings.known_hosts, actions_mod.named_hosts(store))
     cases += _third_party_cases(store, settings, actions, ctx)
     known = {r["key"] for r in store.rows("SELECT key FROM events UNION ALL SELECT key FROM network")}
+    tagged = {x.rule.id for x in policy.rules if "sensitive_read" in x.rule.tags}
     for case in cases:
         cases_mod.check(case, known)
+        case["area"] = cases_mod.area_of(case, (case.get("rule") or {}).get("id") in tagged)
     return {"actions": actions, "links": links, "cases": cases, "orphans": extra["orphan_results"]}
 
 
 def _third_party_cases(store: Store, settings: Settings, actions: list[dict], ctx: dict) -> list[dict]:
     chosen = {r["party"]: r["decision"] for r in store.rows("SELECT * FROM decisions")}
-    return cases_mod.third_party_cases(actions, chosen, settings.known_hosts, services_reviewed(store), ctx)
+    found = cases_mod.third_party_cases(actions, chosen, settings.known_hosts, services_reviewed(store), ctx)
+    return [{**case, "area": cases_mod.area_of(case)} for case in found]
 
 
 def sessions(store: Store) -> list[dict]:
@@ -479,7 +482,12 @@ def coverage(store: Store, settings: Settings, now: str | None = None) -> dict:
             gaps.append(f"{plural(count, 'record')} {text}")
     if no_result:
         gaps.append(f"{plural(no_result, 'request')} without a recorded result.")
-    gaps.append("Not covered at all: hosted sessions, remote MCP server activity, and other agents.")
+    agents = [r["agent"] for r in store.rows("SELECT DISTINCT agent FROM events ORDER BY agent")]
+    if other := [a for a in agents if a != "claude-code"]:
+        gaps.append(
+            f"For {', '.join(other)}, who allowed a call is not recorded, and a refused call can look like a failed one."
+        )
+    gaps.append("Not covered at all: hosted sessions, what a remote MCP server does, and agents that were not scanned.")
     return {
         "period": {"start": span["start"], "end": span["end"]},
         "sessions": span["sessions"],
@@ -551,11 +559,12 @@ def overview(store: Store, settings: Settings, days: float) -> dict:
         "kinds": store.rows(
             "SELECT kind, COUNT(*) AS actions FROM actions WHERE ts >= ? GROUP BY kind ORDER BY 2 DESC", (since,)
         ),
-        "projects": store.rows(
-            f"SELECT project, COUNT(*) AS actions, COUNT(DISTINCT session_id) AS sessions, {flagged} AS flagged"
-            " FROM actions WHERE ts >= ? GROUP BY lower(project) ORDER BY 2 DESC LIMIT 12",
+        "approvals": store.rows(
+            f"SELECT json_extract(doc, '$.approval.by') AS by, COUNT(*) AS actions, {flagged} AS flagged FROM actions"
+            " WHERE ts >= ? AND status IN ('completed', 'failed', 'started') GROUP BY 1 ORDER BY 2 DESC",
             (since,),
         ),
+        "map": risk_map(cases),
         "rules": store.rows(
             "SELECT json_extract(r.value, '$.id') AS id, COUNT(*) AS actions, SUM(a.status = 'refused') AS refused,"
             " MAX(a.ts) AS last_ts FROM actions a, json_each(a.doc, '$.policy.rules') r WHERE a.ts >= ? GROUP BY 1"
@@ -564,6 +573,23 @@ def overview(store: Store, settings: Settings, days: float) -> dict:
         ),
         "cases": cases,
     }
+
+
+def risk_map(cases: list[dict]) -> list[dict]:
+    """For each project and kind of harm: how many actions, in which open cases, and how bad at worst."""
+    cells: dict[tuple, dict] = {}
+    for c in cases:
+        if c["severity"] == "info":
+            continue
+        for project, count in (c.get("by_project") or {c["project"] or "": c["count"]}).items():
+            key = (project.lower(), c.get("area", "other"))
+            cell = cells.setdefault(
+                key, {"project": project or None, "area": key[1], "actions": 0, "cases": 0, "severity": c["severity"]}
+            )
+            cell["actions"] += count
+            cell["cases"] += 1
+            cell["severity"] = max(cell["severity"], c["severity"], key=cases_mod.SEVERITY.index)
+    return list(cells.values())
 
 
 def _totals(items: list[dict]) -> dict:

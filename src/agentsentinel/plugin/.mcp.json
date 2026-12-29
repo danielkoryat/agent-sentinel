@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "agentsentinel": { "command": "agentsentinel", "args": ["mcp"] }
+  }
+}

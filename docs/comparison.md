@@ -17,6 +17,10 @@ AgentSentinel, so they favour it.** They show what differs, not how often it mat
 | 4. Two sessions, a sensitive read and an unattributed connection | `.env` finding. This mode takes no network records | Possible exposure, low confidence, nothing linked | Yes, if you have network records |
 | 5. Broken line and missing request | A warning on stderr; the summary says `complete` | Import marked partial, gap shown in every briefing | A little |
 | 6. The same data scanned twice | Same identifiers both times | Nothing counted twice | No |
+| 8. A cleanup with `git reset --hard` in a mode that asks nobody | No finding, and no word on who approved it | A case that says nobody was asked, with the command that finds the lost commit | Yes |
+| Three invented keys in the output of commands | No finding about the keys themselves | Three secrets, one of them still in a settings file | Yes |
+| Two calls missing from a transcript | Not visible | Found, if the optional hook was installed | Yes |
+| Five risky settings of two agents | Not read | Five findings, each with a repair | Yes |
 | Extra: `npm install` whose child process contacts another host | Not visible | Undeclared destination, strong link | Yes, if you have Sysmon |
 
 ## What this does not show
@@ -30,15 +34,18 @@ AgentSentinel, so they favour it.** They show what differs, not how often it mat
 
 ## Conclusion
 
-The part that helps without any extra telemetry is **the outcome of each action, your own policy, and
-visible gaps**. Correlation with system telemetry is the larger difference, but only for people who
-already collect it.
+The part that helps without any extra telemetry is **the outcome of each action, who approved it, exposed secrets, the
+agents' settings, your own policy, and visible gaps**. Correlation with system telemetry helps only people who already
+collect it.
+
+If you want a tool that *stops* a command, Numbat's hooks or one of the [blockers](research.md#what-already-exists) is
+the better choice. AgentSentinel can run next to them and show whether they worked.
 
 Three of the gaps belong in Numbat itself: treating Claude Code's PowerShell tool as a command, telling a
 refused call from a failed one in its events, and masking a quoted password completely (0.3.0 stops at the
 first `;`, so `PASSWORD='ab12;cd34'` keeps `;cd34'`; AgentSentinel masks the rest). If Numbat adds them, AgentSentinel should drop its own
-versions. The next decision should come from a few weeks of real use: if the policy cases are mostly
-noise, narrow the product to the briefing and the outcome of each action.
+versions. The next decision should come from a few weeks of real use: a step that is put aside every week, or a rule whose
+cases are always marked as expected, should go.
 
 `audit-my-agents` was not run for this comparison. Reading its source shows that version 0.1.1 on npm does
 not separate calls that ran from calls that were stopped, that the newer code on GitHub does, and that

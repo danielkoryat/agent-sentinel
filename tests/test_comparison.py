@@ -29,6 +29,19 @@ def test_numbat_records_powershell_as_a_generic_call_and_calls_a_damaged_scan_co
     assert summary["status"] == "complete" and summary["diagnostics"] > 0
 
 
+def test_numbat_does_not_say_who_approved_a_call(engine):
+    text = FIXTURE.read_text("utf-8")
+    assert "bypassPermissions" not in text and "permissionDecision" not in text
+    lost = next(c for c in engine.cases() if (c.get("rule") or {}).get("id") == "discard-work")
+    assert "Nobody asked you" in lost["conclusion"] and "reflog" in json.dumps(lost["next_steps"])
+
+
+def test_the_demo_holds_what_the_table_says(engine):
+    engine.scan("setup", "all")
+    assert len(engine.secrets()) == 3 and len(engine.setup()["findings"]) == 5
+    assert len(engine.setup()["ledger"]["not_in_transcript"]) == 1  # one session, two calls
+
+
 def test_agentsentinel_says_the_import_was_partial(engine):
     # The recording has no stderr, so the damaged line shows up here as the unmatched result.
     assert any("without a matching request" in g for g in engine.coverage()["gaps"])

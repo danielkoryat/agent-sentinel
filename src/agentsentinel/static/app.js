@@ -1,10 +1,10 @@
 // Views and routing. Values from the API reach the page only through h() in ui.js, as text.
 
 import {
-  ACTION, FLOW, KIND, REVIEW, SEVERITIES, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
-  icon, link, linkText, list, mark, num, plural, project, projectName, raw, segments, severity, status, table, target, verdict, when, whereabouts, words,
+  ACTION, APPROVER, AREAS, FLOW, KIND, REVIEW, SEVERITIES, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
+  icon, link, linkText, list, mark, num, plural, project, prose, projectName, raw, segments, severity, status, table, target, verdict, when, whereabouts, whoAllowed, words,
 } from "./ui.js";
-import { bars, columns, flow, hideTip } from "./charts.js";
+import { columns, flow, hideTip, matrix, share } from "./charts.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
@@ -49,119 +49,107 @@ const rank = (c) => SEVERITIES.indexOf(c.severity);
 const OUTCOMES = {
   completed: ["Ran", "Without an error", "check"], failed: ["Returned an error", "Partial effects possible", "activity"],
   started: ["Started", "Final result unknown", "arrow"], refused: ["Stopped", "Did not run", "none"], proposed: ["No result", "Requested only", "none"],
-  uncounted: ["Not counted yet", "Scan again to fill this in", "none"],
-  connected: ["Connection seen", "In network telemetry", "network"],
 };
-// The furthest that any action of the case got. A case without actions comes from network telemetry.
-const outcomeOf = (c) => (!c.count ? "connected" : Object.keys(OUTCOMES).find((k) => c.outcomes?.[k]) || "uncounted");
+// A step: what to do, why, and when it closes by itself.
+const AREA_ICON = { records: "records", secrets: "secrets", setup: "setup", approvals: "check", cases: "cases", parties: "parties" };
+const postpone = (s, state) => guard(async () => {
+  await api("/marks", { method: "POST", body: { key: "step:" + s.key, state } });
+  await render();
+  say(state === "later" ? "Put aside for a week. It returns earlier if it gets worse." : "Back on the list.");
+});
+const stepNames = (s) => s.names?.length > 0 && h("ul", { class: "plain names" }, s.names.slice(0, 5).map((n) => h("li", {}, raw(n))));
+const incident = (s) => s.source && h("a", { href: s.source, target: "_blank", rel: "noreferrer noopener" }, "What happened elsewhere");
 
-function riskMap(cases) {
-  const shown = cases.slice(0, 40);
-  const group = (key, make) => {
-    const found = new Map();
-    for (const c of shown) {
-      const id = key(c);
-      if (!found.has(id)) found.set(id, { id, cases: [] });
-      found.get(id).cases.push(c);
-    }
-    return [...found.values()].map((g) => ({ ...g, ...make(g) }));
-  };
-  const worst = (g) => Math.min(...g.cases.map(rank));
-  const projects = group((c) => "p:" + (c.project || "").toLowerCase(), (g) => ({
-    title: projectName(g.cases[0].project), title2: g.cases[0].project, sub: plural(g.cases.length, "case"), icon: "session",
-  })).sort((a, b) => b.cases.length - a.cases.length);
-  const findings = group((c) => "f:" + c.title, (g) => ({
-    title: g.cases[0].title, title2: g.cases[0].title, sub: `${plural(g.cases.reduce((n, c) => n + c.count, 0), "action")} in total`, severity: g.cases[0].severity,
-  })).sort((a, b) => worst(a) - worst(b));
-  const results = group((c) => "o:" + outcomeOf(c), (g) => {
-    const [title, sub, sign] = OUTCOMES[g.id.slice(2)];
-    return { title, sub: g.id === "o:completed" ? "At least one action did" : sub, icon: sign };
-  });
-  const ribbons = shown.flatMap((c) => {
-    const common = { group: c.id, tone: c.severity, href: link(["cases", c.id]),
-      tip: () => [h("b", {}, c.title), h("p", {}, `${projectName(c.project)}, ${plural(c.count, "action")}`), h("p", { class: "soft" }, "Select to open the case")] };
-    const [p, f, o] = ["p:" + (c.project || "").toLowerCase(), "f:" + c.title, "o:" + outcomeOf(c)];
-    return [{ ...common, from: p, to: f }, { ...common, from: f, to: o }];
-  });
-  return h("div", { class: "pan" }, h("div", { class: "lanes", "aria-hidden": "true" }, h("span", {}, "Project"), h("span", {}, "Finding"), h("span", {}, "What the record shows")),
-    flow([projects, findings, results], ribbons, { label: "Cases by project, finding and outcome", shares: [2, 3.6, 2.4] }));
+function stepItem(s, put) {
+  return h("li", { class: "step " + s.severity }, h("details", {},
+    h("summary", {}, mark(s.severity), h("span", { class: "sr" }, `${s.severity} severity: `), h("b", {}, s.title), s.project && h("span", { class: "soft small" }, projectName(s.project)), icon("more")),
+    h("div", { class: "body" }, h("p", {}, prose(s.because)), stepNames(s), h("p", { class: "do" }, h("b", {}, "Do this: "), prose(s.do)),
+      h("p", { class: "small soft" }, "It closes when this is true: ", s.closes_when),
+      h("div", { class: "row" }, h("a", { class: "button", href: s.link }, "Open"), h("button", { type: "button", onclick: postpone(s, put) }, put === "later" ? "Remind me in a week" : "Put back"), incident(s)))));
 }
 
-function headline(cases) {
-  const top = cases.filter((c) => rank(c) <= 1).length;
-  if (top) return `${top === 1 ? "One high-severity case needs" : `${num(top)} high-severity cases need`} your decision`;
-  if (cases.length) return `Nothing severe. ${plural(cases.length, "case")} left to look at`;
-  return "Nothing to review in this period";
+function firstStep(s) {
+  return h("div", { class: "lead " + s.severity }, h("p", { class: "small" }, mark(s.severity), `Do this first, ${s.severity} severity`),
+    h("h2", { class: "big" }, s.title), h("p", {}, prose(s.because)), h("p", { class: "do" }, prose(s.do)),
+    h("div", { class: "row" }, h("a", { class: "button main", href: s.link }, "Open"), h("button", { type: "button", onclick: postpone(s, "later") }, "Remind me in a week"), incident(s)));
+}
+
+// Who let the actions run. Few people know this number, and it decides how much the other findings matter.
+function whoAllowedPanel(o) {
+  const by = Object.fromEntries(o.approvals.map((a) => [a.by, a.actions])), total = o.approvals.reduce((n, a) => n + a.actions, 0);
+  const known = total - (by.unknown || 0), order = ["person", "rule", "classifier", "hook", "tool", "mode", "unknown"];
+  if (!known) return h("div", { class: "who" }, h("p", { class: "big" }, "Who approved is not recorded"), h("p", {}, "The transcripts of this period do not say who let the actions run."));
+  return h("div", { class: "who" }, h("p", { class: "figure" }, h("b", {}, num(by.person)), h("span", {}, ` of ${num(known)} actions were approved by you`)),
+    share(order.filter((k) => by[k]).map((k) => ({ name: APPROVER[k][0], value: by[k], tone: k, href: link(["activity"], { approver: k }) })), { label: "Who let the actions run" }));
+}
+
+function riskMap(o) {
+  const rows = new Map(), areas = Object.keys(AREAS).filter((a) => a !== "other" || o.map.some((c) => c.area === "other"));
+  for (const c of o.map) {
+    const key = (c.project || "").toLowerCase();
+    if (!rows.has(key)) rows.set(key, { name: projectName(c.project), title: c.project, cells: {}, worst: 9, total: 0 });
+    const row = rows.get(key);
+    row.cells[c.area] = { value: c.actions, severity: c.severity, href: link(["cases"], { area: c.area, ...(c.project ? { project: c.project } : {}) }),
+      label: c.actions ? `${plural(c.actions, "action")} in ${plural(c.cases, "case")}, at worst ${c.severity}` : `${plural(c.cases, "case")} from network records, at worst ${c.severity}` };
+    row.worst = Math.min(row.worst, rank(c));
+    row.total += c.actions;
+  }
+  const sorted = [...rows.values()].sort((a, b) => a.worst - b.worst || b.total - a.total), shown = sorted.slice(0, 9);
+  return [matrix(shown, areas.map((id) => ({ id, name: AREAS[id][0], note: AREAS[id][1] })), { label: "Risk map", corner: "Project" }),
+    h("p", { class: "legend small soft" }, SEVERITIES.filter((x) => o.map.some((c) => c.severity === x)).map((x) => h("span", { class: "one" }, mark(x), x)),
+      sorted.length > shown.length && h("a", { href: "#/cases" }, `${plural(sorted.length - shown.length, "more project")} in the cases`))];
 }
 
 async function overviewView(_, query) {
   const days = query.get("days") || "30";
-  const o = await api("/overview?days=" + encodeURIComponent(days));
+  const [o, todo] = await Promise.all([api("/overview?days=" + encodeURIComponent(days)), api("/steps")]);
   const period = segments("Period", PERIODS, days, (d) => { location.hash = "#/?days=" + d; });
-  if (!o.totals.actions && !o.cases.length) {
-    return [heading("Overview", null, period), empty("Nothing was recorded in this period. To import your own Claude Code transcripts, run this in a terminal:",
-      raw("agentsentinel scan --claude", "p"), "Nothing leaves this computer.")];
+  if (!o.totals.actions && !o.cases.length && !todo.open.length) {
+    return [heading("Overview", null, period), empty("Nothing was recorded in this period. To read your agents' records, run this in a terminal:",
+      raw("agentsentinel start", "p"), "Nothing leaves this computer.")];
   }
-  const titles = new Map(o.cases.filter((c) => c.rule).map((c) => [c.rule.id, c.title]));
-  const bySeverity = SEVERITIES.map((name) => [name, o.cases.filter((c) => c.severity === name).length]).filter(([, n]) => n);
-  const step = (n, name, href) => h("li", {}, h("a", { href }, h("b", {}, num(n)), h("span", {}, name)));
+  const [first, ...rest] = todo.open;
+  const fold = (n, title, items) => n > 0 && h("details", { class: "fold" }, h("summary", {}, `${title}: ${num(n)}`), items());
+  return [
+    heading("Overview", `${plural(o.totals.actions, "action")} in ${plural(o.totals.sessions, "session")}, ${when(o.from)} to ${when(o.to)}`, period),
+    h("section", { class: "hero" },
+      first ? firstStep(first) : h("div", { class: "lead" }, h("h2", { class: "big" }, "Nothing left to do"), h("p", {}, "No open problem in what was read. Look at what could not be seen before you call that safe.")),
+      whoAllowedPanel(o)),
+    h("div", { class: "grid two" },
+      h("section", { class: "card flush" }, h("header", {}, h("h2", {}, "Then"), h("span", { class: "soft small" }, "Each one closes by itself when the problem is gone")),
+        rest.length ? h("ol", { class: "plain steps" }, rest.slice(0, 7).map((s) => stepItem(s, "later"))) : empty("Nothing else is waiting."),
+        fold(rest.length - 7, "More", () => h("ol", { class: "plain steps" }, rest.slice(7).map((s) => stepItem(s, "later")))),
+        fold(todo.later.length, "Put aside", () => h("ol", { class: "plain steps" }, todo.later.map((s) => stepItem(s, "open")))),
+        fold(todo.done.length, "Done", () => h("ul", { class: "plain done" }, todo.done.map((s) => h("li", {}, icon("check"), h("span", {}, s.title), h("time", { class: "soft small", title: when(s.closed_at) }, ago(s.closed_at))))))),
+      card("What the tool can see", null, later(async () => {
+        const c = await api("/coverage");
+        return [sight(c), h("details", { class: "gaps small" }, h("summary", {}, `${plural(c.gaps.length, "gap")} to keep in mind`), list(c.gaps))];
+      }))),
+    o.map.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "Risk map"),
+      h("p", { class: "soft small" }, "What went wrong, and where. Each number counts actions in open cases. Select one to see them.")), riskMap(o)),
+  ];
+}
 
-  // Every hour or day of the period, including the quiet ones.
+// Every hour or day of the period, including the quiet ones.
+function activityChart(o) {
   const pad = (n) => String(n).padStart(2, "0");
   const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` + (o.hourly ? `T${pad(d.getHours())}:00` : "");
-  const known = new Map(o.series.map((p) => [p.at, p]));
-  const marks = new Map();
+  const known = new Map(o.series.map((p) => [p.at, p])), marks = new Map(), points = [];
   for (const c of [...o.cases].sort((a, b) => rank(a) - rank(b))) {
     if (!c.last_ts) continue;
     const k = key(new Date(c.last_ts));
     marks.set(k, [...(marks.get(k) || []), c]);
   }
-  const points = [];
   for (const d = new Date(o.from), end = key(new Date(o.to)); points.length < 400; o.hourly ? d.setHours(d.getHours() + 1) : d.setDate(d.getDate() + 1)) {
     const p = known.get(key(d)) || { actions: 0, flagged: 0, refused: 0 };
     points.push({ key: key(d), value: p.actions, tick: o.hourly ? `${pad(d.getHours())}:00` : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
       name: o.hourly ? `${pad(d.getHours())}:00, ${day(d)}` : day(d), lines: [["actions", p.actions], ["matched a rule", p.flagged], ["stopped", p.refused]] });
     if (key(d) >= end) break;
   }
-  const chart = h("div", {}, columns(points, { label: "Actions over time", marks }),
+  return h("div", {}, columns(points, { label: "Actions over time", marks }),
     h("p", { class: "legend small soft" }, h("span", { class: "key" }), "Actions", h("span", { class: "key dot" }), "Last activity of an open case, colored by severity"),
     h("details", { class: "small" }, h("summary", {}, "Show as a table"),
       table(["When", "Actions", "Matched a rule", "Stopped"], points.map((p) => h("tr", {}, h("td", {}, p.name), p.lines.map(([, v]) => h("td", {}, num(v))))))));
-
-  return [
-    heading("Overview", `${when(o.from)} to ${when(o.to)}`, period),
-    h("section", { class: "hero" },
-      h("div", { class: "lead" }, h("p", { class: "big" }, headline(o.cases)),
-        h("div", { class: "split" }, bySeverity.map(([name, n]) => h("span", { class: "part " + name, css: { "flex-grow": n } }))),
-        h("ul", { class: "plain keys" }, bySeverity.map(([name, n]) => h("li", {}, h("a", { href: link(["cases"], { severity: name }) }, mark(name), h("b", {}, num(n)), name))))),
-      h("ol", { class: "plain steps" }, step(o.totals.sessions, "sessions read", "#/activity?tab=sessions"), step(o.totals.actions, "actions checked", "#/activity"),
-        step(o.totals.flagged, "matched a rule of yours", "#/activity?verdict=flagged"), step(o.totals.refused, "stopped before they ran", "#/activity?status=refused"))),
-    o.cases.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "Risk map"),
-      h("p", { class: "soft small" }, `Each line is one case${o.cases.length > 40 ? "; the 40 that rank highest are shown" : ""}. Follow it from the project to what the record shows.`)), riskMap(o.cases)),
-    h("div", { class: "grid two" },
-      card("Activity", null, chart),
-      card("What the agent did", null, bars(o.kinds.map((k) => ({ name: ACTION[k.kind] || words(k.kind), icon: k.kind, value: k.actions, href: link(["activity"], { kind: k.kind }) }))))),
-    h("div", { class: "grid two" },
-      h("section", { class: "card flush" }, h("header", {}, h("h2", {}, "Review first"), h("a", { href: "#/cases" }, "All cases")),
-        o.cases.length ? h("ul", { class: "plain cases" }, o.cases.slice(0, 6).map(caseItem)) : empty("No open cases in this period. Check what could not be seen before treating that as safe.")),
-      card("What the tool can see", null, later(async () => {
-        const c = await api("/coverage");
-        return [sight(c), h("h3", {}, "Gaps to keep in mind"), h("div", { class: "small" }, list(c.gaps))];
-      }))),
-    h("div", { class: "grid two even" },
-      card("Projects", null, bars(o.projects.slice(0, 7).map((p) => ({ name: projectName(p.project), title: p.project, value: p.actions, href: link(["activity"], { project: p.project || "" }),
-        note: `${plural(p.sessions, "session")}${p.flagged ? `, ${num(p.flagged)} matched a rule` : ""}` })))),
-      h("div", { class: "stack" },
-        o.rules.length > 0 && card("Rules that matched", null, bars(o.rules.map((r) => ({ name: titles.get(r.id) || r.id, title: r.id, value: r.actions, href: "#/policy", note: r.refused ? `${num(r.refused)} stopped before they ran` : "" })))),
-        card("Third parties", "Who information went to, by what your agents asked for.", later(async () => {
-          const { items } = await api("/third-parties?days=" + encodeURIComponent(days));
-          const main = items.filter((x) => x.flow !== "read" && x.flow !== "named"), waiting = main.filter((x) => x.waiting).length;
-          const order = Object.keys(GROUPS);
-          main.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
-          return main.length ? [h("ul", { class: "plain hosts" }, main.slice(0, 7).map((x) => h("li", {}, icon(FLOW[x.flow][1]), h("b", { class: "name", dir: "auto" }, x.name), groupTag(x)))),
-            h("a", { class: "small", href: "#/third-parties" }, waiting ? `${num(waiting)} waiting for your decision` : `All ${num(items.length)}`)] : h("p", { class: "soft" }, "Nothing was sent or downloaded in this period.");
-        })))),
-  ];
 }
 
 const SIGHT = (c) => [
@@ -176,22 +164,27 @@ const sight = (c) => h("ul", { class: "plain sight" }, SIGHT(c).map(([sign, name
 // --- cases -----------------------------------------------------------------------------------------
 async function casesView(_, query) {
   const all = await api("/cases");
-  const state = query.get("state") ?? "open", level = query.get("severity") || "", where = query.get("project") || "";
+  const state = query.get("state") ?? "open", level = query.get("severity") || "", where = query.get("project") || "", area = query.get("area") || "";
   const go = (changes) => {
-    const next = { state, severity: level, project: where, ...changes };
+    const next = { state, severity: level, project: where, area, ...changes };
     location.hash = link(["cases"], Object.fromEntries(Object.entries(next).filter(([k, v]) => v || (k === "state" && v === ""))));
   };
   const inState = all.filter((c) => !state || c.disposition === state);
   const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
-  const found = inState.filter((c) => (!level || c.severity === level) && (!where || same(c.project, where)));
+  // A case can span projects.
+  const within = (c) => same(c.project, where) || Object.keys(c.by_project || {}).some((p) => same(p, where));
+  const found = inState.filter((c) => (!level || c.severity === level) && (!area || c.area === area) && (!where || within(c)));
   const projects = [...new Map(all.map((c) => [(c.project || "").toLowerCase(), c.project])).values()].filter(Boolean);
-  const states = [["", "All", all.length], ...Object.entries(REVIEW).map(([k, name]) => [k, name, all.filter((c) => c.disposition === k).length])];
+  const states = [["", "All", all.length], ...Object.entries(REVIEW).map(([k, name]) => [k, name, all.filter((c) => c.disposition === k).length])]
+    .filter(([k, , n]) => n || !k || k === "open" || k === state);
   return [
     heading("Cases", "Actions that broke a rule of yours, need your approval, match a known pattern or reached a third party you have not approved."),
     h("div", { class: "filters" }, segments("Review state", states, state, (v) => go({ state: v })),
       segments("Severity", [["", "Any"], ...SEVERITIES.filter((x) => inState.some((c) => c.severity === x)).map((x) => [x, words(x), inState.filter((c) => c.severity === x).length])], level, (v) => go({ severity: v })),
       h("label", { class: "pick" }, h("span", { class: "sr" }, "Project"), h("select", { onchange: (e) => go({ project: e.target.value }) },
-        h("option", { value: "" }, "All projects"), projects.map((p) => h("option", { value: p, selected: same(p, where) }, projectName(p)))))),
+        h("option", { value: "" }, "All projects"), projects.map((p) => h("option", { value: p, selected: same(p, where) }, projectName(p))))),
+      h("label", { class: "pick" }, h("span", { class: "sr" }, "Kind of risk"), h("select", { class: area ? "set" : "", onchange: (e) => go({ area: e.target.value }) },
+        h("option", { value: "" }, "Any risk"), Object.entries(AREAS).map(([k, [name]]) => h("option", { value: k, selected: k === area }, name))))),
     found.length ? h("section", { class: "card flush" }, h("ul", { class: "plain cases" }, found.map(caseItem)))
       : empty(all.length ? "No cases match these filters." : "No cases. Look at the coverage before treating that as safe."),
   ];
@@ -241,7 +234,7 @@ async function caseView([id]) {
         c.actions.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "What happened"),
           h("p", { class: "soft small" }, c.count > 7 ? `The latest ${Math.min(7, c.actions.length)} of ${num(c.count)} actions.` : "")), caseFlow(c)),
         card("What the evidence supports", null, h("ul", { class: "plain claims" }, c.claims.map((x) => h("li", { class: x.status }, h("span", { class: "kind" }, words(x.status)),
-          h("div", {}, x.text, " ", cite(x.evidence)))))),
+          h("div", {}, prose(x.text), " ", cite(x.evidence)))))),
         h("div", { class: "grid two even" },
           card("It could also be", null, list(c.alternatives), c.upstream.length > 0 && [h("h3", {}, "Numbat also reported"), list(c.upstream.map((u) => u.rule_id + (u.note ? `. ${u.note}` : "")))]),
           card("What to do next", null, list(c.next_steps))),
@@ -254,7 +247,7 @@ async function caseView([id]) {
             h("b", {}, name), h("span", { class: "small" }, MEANING[key])))),
           h("label", {}, "Note", note)),
         h("section", { class: "card" }, h("h2", {}, "Details"), h("dl", { class: "facts tall" },
-          fact("Type", KIND[c.kind] || c.kind), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level), fact("Last activity", when(c.last_ts)),
+          fact("Type", KIND[c.kind] || c.kind), whoAllowed(c) && fact("Approval", whoAllowed(c)), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level), fact("Last activity", when(c.last_ts)),
           c.rule && fact("Rule", `${c.rule.id} (${c.rule.layer})`), fact("Project", c.projects?.length > 1 ? c.projects.map(projectName).join(", ") : c.project || "Unknown"),
           c.party && h("div", {}, h("dt", {}, "Third party"), h("dd", {}, h("a", { href: link(["third-parties"], { show: c.group }) }, `Decide about it`)))),
           c.rule?.why && h("p", { class: "soft small" }, c.rule.why)),
@@ -282,7 +275,7 @@ async function activityView(_, query) {
   const get = (k) => query.get(k) || "";
   const tab = get("tab") || "actions", offset = Number(get("offset")) || 0;
   const go = (changes) => {
-    const next = { tab: tab === "actions" ? "" : tab, q: get("q"), status: get("status"), verdict: get("verdict"), kind: get("kind"), project: get("project"), party: get("party"), offset: "", ...changes };
+    const next = { tab: tab === "actions" ? "" : tab, q: get("q"), status: get("status"), verdict: get("verdict"), kind: get("kind"), project: get("project"), party: get("party"), approver: get("approver"), offset: "", ...changes };
     location.hash = link(["activity"], Object.fromEntries(Object.entries(next).filter(([, v]) => v && v !== "0")));
   };
   const top = heading("Activity", "Everything the agent did, whether or not a rule matched.",
@@ -297,11 +290,11 @@ async function activityView(_, query) {
       : empty("No sessions imported."), sessions.length > 200 && h("p", { class: "soft small" }, `The 200 most recent of ${num(sessions.length)}.`)];
   }
   const wanted = new URLSearchParams({ limit: "100", offset: String(offset) });
-  for (const k of ["q", "status", "verdict", "kind", "project", "party"]) if (get(k)) wanted.set(k, get(k));
+  for (const k of ["q", "status", "verdict", "kind", "project", "party", "approver"]) if (get(k)) wanted.set(k, get(k));
   const found = await api("/actions?" + wanted);
   const pick = (name, key, options) => h("label", { class: "pick" }, h("span", { class: "sr" }, name), h("select", { class: get(key) ? "set" : "", onchange: (e) => go({ [key]: e.target.value }) },
     [["", `Any ${name.toLowerCase()}`], ...Object.entries(options)].map(([v, x]) => h("option", { value: v, selected: v === get(key) }, x))));
-  const filtered = ["q", "status", "verdict", "kind", "project", "party"].some(get);
+  const filtered = ["q", "status", "verdict", "kind", "project", "party", "approver"].some(get);
   const groups = [];
   for (const a of found.items) {
     const name = a.ts ? day(a.ts) : "Time unknown";
@@ -310,9 +303,11 @@ async function activityView(_, query) {
   }
   return [top,
     h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); go({ q: e.target.elements.q.value }); } },
-      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Search"), h("input", { name: "q", value: get("q"), type: "search", maxlength: "200", placeholder: "Search commands, files, addresses and tools" })),
-      pick("Type", "kind", ACTION), pick("Status", "status", STATUS), pick("Verdict", "verdict", { flagged: "Matched a rule", ...VERDICT }), h("button", { type: "submit" }, "Search"),
+      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Search actions"), h("input", { name: "q", value: get("q"), type: "search", maxlength: "200", placeholder: "Search commands, files, addresses and tools" })),
+      pick("Type", "kind", ACTION), pick("Status", "status", STATUS), pick("Verdict", "verdict", { flagged: "Matched a rule", ...VERDICT }),
+      pick("Approver", "approver", Object.fromEntries(Object.entries(APPROVER).map(([k, [name]]) => [k, name]))), h("button", { type: "submit" }, "Search"),
       filtered && h("a", { class: "small", href: "#/activity" }, "Clear")),
+    !filtered && !offset && card("The last 30 days", null, later(async () => activityChart(await api("/overview?days=30")))),
     h("p", { class: "soft small" }, plural(found.total, "action"), get("project") && [" in ", project(get("project"))], get("party") && [" with ", h("b", { dir: "auto" }, get("party").replace(/^(host|mcp):/, ""))], found.total > 100 && `, ${num(offset + 1)} to ${num(Math.min(offset + 100, found.total))} shown`),
     found.items.length ? groups.map((g) => h("section", { class: "card flush" }, h("header", {}, h("h2", {}, g.name)), g.items.map((a) => actionItem(a)))) : empty("No actions match."),
     h("div", { class: "pager" }, offset > 0 && h("button", { type: "button", onclick: () => go({ offset: String(Math.max(0, offset - 100)) }) }, "Newer"),
@@ -350,6 +345,112 @@ async function sessionView([id]) {
         .map(([name, n]) => h("div", {}, h("dt", {}, name), h("dd", {}, num(n))))),
       h("ol", { class: "plain timeline" }, rows)] : empty("Nothing recorded for this session."),
   ];
+}
+
+// --- exposed secrets ---------------------------------------------------------------------------------
+const SECRET = {
+  in_use: ["Still in your files", "Replace these first. A file on this computer still holds the same value."],
+  unknown: ["Not decided", "They appeared in a session. Replace each one that still works, then mark it."],
+  replaced: ["Replaced", "The file that held the value no longer does."],
+  closed: ["Marked as replaced", "You said so. The value was not found in the files that were checked."],
+  ignored: ["Marked as harmless", ""],
+};
+
+function secretItem(x) {
+  const put = (state) => guard(async () => {
+    await api("/marks", { method: "POST", body: { key: x.key, state } });
+    await render();
+    refreshFrame().catch(() => {});
+    say("Saved.");
+  });
+  return h("li", { class: "card secret " + x.state }, h("div", { class: "top" }, h("div", { class: "who" }, h("h2", {}, x.name), x.hint && raw(x.hint)), h("span", { class: "small soft" }, x.last_ts ? ago(x.last_ts) : "")),
+    x.contradicted && h("p", { class: "signal small" }, "You marked it as replaced, but a file still holds the same value."),
+    h("dl", { class: "facts small" }, fact("Appeared in", x.places.join(", ")), fact("Sessions", x.sessions.length ? x.sessions.slice(0, 3).map((id, i) => [i > 0 && ", ", h("a", { href: link(["sessions", id]) }, id.slice(0, 8))]) : "Unknown"),
+      x.sessions.length > 3 && fact("More", plural(x.sessions.length - 3, "session")), x.projects.length > 0 && fact("Project", x.projects.slice(0, 2).map(projectName).join(", "))),
+    x.origins.length > 0 && h("div", {}, h("p", { class: "small soft" }, "It came out of"), raw(x.origins[0].slice(0, 240), "pre")),
+    x.files.length > 0 && h("div", {}, h("p", { class: "small soft" }, "It is still in"), h("ul", { class: "plain names" }, x.files.slice(0, 5).map((f) => h("li", {}, raw(f))))),
+    h("div", { class: "foot" }, h("div", { class: "row" }, x.state === "closed" || x.state === "ignored" ? h("button", { type: "button", onclick: put("open") }, "Undo")
+      : x.state !== "replaced" && [h("button", { type: "button", onclick: put("closed") }, "I replaced it"), h("button", { type: "button", onclick: put("ignored") }, "Harmless")]),
+      x.replace_at && x.state !== "ignored" && h("a", { class: "small", href: x.replace_at, target: "_blank", rel: "noreferrer noopener" }, "Where to replace it")));
+}
+
+async function secretsView() {
+  const all = await api("/secrets"), checked = all[0]?.checked_at;
+  const check = guard(async () => {
+    say("Comparing them with your files.");
+    const r = await api("/secrets/check", { method: "POST" });
+    await render();
+    refreshFrame().catch(() => {});
+    say(`${plural(r.files, "file")} read. ${r.found ? `${num(r.found)} of the exposed keys are still in them.` : "None of the exposed keys is in them."}${r.unread ? ` ${plural(r.unread, "file")} could not be read.` : ""}`);
+  });
+  return [
+    heading("Exposed secrets", "Keys and passwords that appeared in agent sessions. They are now in the transcripts in plain text, and the model provider received them. AgentSentinel keeps a fingerprint and the last characters, never the value."),
+    all.length > 0 && h("section", { class: "card ask" }, h("div", {}, h("h2", {}, checked ? `Last compared with your files ${ago(checked)}` : "Are they still in use?"),
+      h("p", { class: "soft" }, "This reads the .env files of your projects, the settings of your agents and the files that agents read as secrets. It looks only for the values listed here, and nothing leaves this computer.")),
+      h("button", { type: "button", class: "main", onclick: check }, checked ? "Compare again" : "Compare with my files")),
+    Object.entries(SECRET).map(([state, [title, note]]) => {
+      const items = all.filter((x) => x.state === state);
+      return items.length > 0 && h("section", { class: "part-of" }, h("h2", {}, title, " ", h("span", { class: "soft" }, num(items.length))), note && h("p", { class: "soft" }, note), h("ul", { class: "plain secrets" }, items.map(secretItem)));
+    }),
+    !all.length && empty("No key or password in a known format was found in the sessions.", "Formats that no provider defines, such as a password in a sentence, are not recognized."),
+  ];
+}
+
+// --- setup -------------------------------------------------------------------------------------------
+const AGENT = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", gemini: "Gemini CLI", copilot: "Copilot" };
+const PART = { mcp: ["MCP servers", "mcp"], hook: ["Hooks", "command"], plugin: ["Plugins", "tool"], skill: ["Skills", "skill"], instructions: ["Instructions", "file_read"] };
+
+function findingItem(f, put) {
+  const open = f.state === "open";
+  return h("li", { class: "card finding " + (open ? f.severity : "done") }, h("div", { class: "top" }, severity(f.severity), h("span", { class: "small soft" }, AGENT[f.agent], open ? "" : ", accepted")),
+    h("h2", {}, f.title), h("p", {}, prose(f.why)), h("ul", { class: "plain names" }, h("li", {}, raw(f.path)), f.detail && f.detail !== "user" && h("li", {}, raw(f.detail)), f.names.slice(0, 6).map((n) => h("li", {}, raw(n))), f.names.length > 6 && h("li", { class: "soft small" }, `and ${f.names.length - 6} more`)),
+    h("p", { class: "do" }, h("b", {}, "Do this: "), prose(f.fix)),
+    h("div", { class: "row" }, h("button", { type: "button", onclick: put(f, open ? "accepted" : "open") }, open ? "I accept this" : "Undo"), incident(f), h("span", { class: "small soft" }, `OWASP ${f.risk}`)));
+}
+
+function ledgerPart(s) {
+  const w = s.ledger, p = s.preview;
+  const lost = w.not_in_transcript.reduce((n, x) => n + x.count, 0), missed = w.not_witnessed.reduce((n, x) => n + x.count, 0);
+  const rows = (items) => table(["Session", "Calls", "Tools", "When"], items.slice(0, 30).map((x) => h("tr", {}, h("td", {}, h("a", { href: link(["sessions", x.session]) }, x.session.slice(0, 8))), h("td", {}, num(x.count)),
+    h("td", { class: "wide" }, Object.entries(x.tools).map(([t, n]) => `${t} ${n}`).join(", ")), h("td", {}, when(x.first_ts)))));
+  return [
+    h("section", { class: "card" }, h("header", {}, h("h2", {}, "Two records of the same work"), h("p", { class: "soft small" }, w.connected ? `Since ${when(w.since)}` : "Not connected")),
+      h("p", {}, "The agent writes a transcript. A hook writes a ledger of its own, one line per call, each with the hash of the line before it. What only one of them knows is a finding."),
+      w.connected ? h("dl", { class: "figures" }, [["In both", w.both], ["Only in the ledger", lost], ["Only in the transcript", missed], ["Breaks in the chain", w.breaks.length]].map(([name, n]) => h("div", {}, h("dt", {}, name), h("dd", {}, num(n)))))
+        : [h("p", {}, "To start it for Claude Code, run this in a terminal. It runs in the background and stores no commands:"), raw("agentsentinel connect claude", "pre")]),
+    lost > 0 && card("Only in the ledger", "The agent asked for these calls, but its transcript does not hold them. The file was cut, edited or deleted.", rows(w.not_in_transcript)),
+    missed > 0 && card("Only in the transcript", "The hook did not run for these calls. A guard that does not run cannot protect.", rows(w.not_witnessed)),
+    p && card("What if it asked you?", null, h("p", {}, p.questions ? `With your present policy, the hook would have asked you ${plural(p.questions, "question")} in ${plural(p.days, "active day")}.` : "With your present policy, the hook would not have asked you anything in this period."),
+      h("p", { class: "soft" }, "To switch it on, run ", raw("agentsentinel connect claude --ask"), ". It asks only for rules of high severity, because people stop reading questions that come often. It never allows or refuses a call by itself.")),
+  ];
+}
+
+async function setupView(_, query) {
+  const s = await api("/setup"), tab = query.get("tab") || "findings", check = query.get("check");
+  const scan = guard(async () => { say("Reading the settings of your agents."); await api("/setup/scan", { method: "POST" }); await render(); refreshFrame().catch(() => {}); say("Done."); });
+  const reviewed = guard(async () => { await api("/setup/reviewed", { method: "POST", body: {} }); await render(); say("Remembered. From now on only changes stand out."); });
+  const put = (f, state) => guard(async () => { await api("/marks", { method: "POST", body: { key: f.key, state } }); await render(); say("Saved."); });
+  const open = s.findings.filter((f) => f.state === "open"), fresh = s.items.filter((i) => i.review !== "reviewed");
+  const top = heading("Setup", s.read ? `What your agents are set up to use and allowed to do. Read ${ago(s.at)} from your user folder${s.projects ? ` and ${plural(s.projects, "project")}` : ""}.` : "What your agents are set up to use and allowed to do.",
+    h("button", { type: "button", onclick: scan }, s.read ? "Read again" : "Read the settings"));
+  const tabs = h("div", { class: "filters" }, segments("Show", [["findings", "Risky settings", open.length], ["items", "What agents can use", s.items.length], ["ledger", "Ledger"], ["connect", "Connect"]], tab, (t) => { location.hash = link(["setup"], { tab: t }); }));
+  if (tab === "ledger") return [top, tabs, ledgerPart(s)];
+  if (tab === "connect") return [top, tabs, card("Give your agents these tools", "An agent can then answer questions about its own past and check an action against your policy before it runs.",
+    table(["Agent", "State", "Command"], Object.entries(AGENT).map(([id, name]) => h("tr", {}, h("td", {}, name), h("td", {}, { tools: "Tools and skill", witness: "Tools, skill and ledger", ask: "Tools, skill, ledger, and it asks you" }[s.connected[id]] || "Not connected"),
+      h("td", { class: "wide" }, raw(s.connected[id] ? `agentsentinel disconnect ${id}` : `agentsentinel connect ${id}`))))),
+    h("p", { class: "soft small" }, "Add --dry-run to see each change first. An agent can read, but it cannot decide a case, approve a service or change the policy."))];
+  if (!s.read) return [top, tabs, empty("The settings were not read yet.", "Reading them changes nothing and stays on this computer.")];
+  if (tab === "items") return [top, tabs,
+    fresh.length > 0 && h("section", { class: "card ask" }, h("div", {}, h("h2", {}, s.reviewed_at ? `${plural(fresh.length, "change")} since you last looked` : "Look through this once"),
+      h("p", { class: "soft" }, "Remove what you do not use. Then remember this state, so that a new or changed entry stands out.")), h("button", { type: "button", class: "main", onclick: reviewed }, "Remember this state")),
+    Object.entries(PART).map(([kind, [title, sign]]) => {
+      const items = s.items.filter((i) => i.kind === kind);
+      return items.length > 0 && h("details", { class: "card flush group-of", open: items.some((i) => i.review === "changed") || kind === "mcp" || kind === "hook" }, h("summary", {}, icon(sign), h("h2", {}, title), h("span", { class: "soft small" }, num(items.length))),
+        h("ul", { class: "plain things" }, items.slice(0, 200).map((i) => h("li", {}, h("div", {}, h("b", { dir: "auto" }, i.label), i.detail && raw(i.detail), h("span", { class: "small soft path" }, i.paths[0], i.paths.length > 1 && ` and ${i.paths.length - 1} more`)),
+          h("span", { class: "small soft" }, i.agents.map((a) => AGENT[a]).join(", ")), i.review !== "reviewed" && s.reviewed_at ? h("span", { class: "tag warn" }, i.review) : h("span")))));
+    })];
+  return [top, tabs, s.findings.length ? h("ul", { class: "plain findings" }, [...s.findings].sort((a, b) => (b.check === check) - (a.check === check)).map((f) => findingItem(f, put)))
+    : empty("No risky setting was found.", "The checks cover known mistakes. They do not test what a server or skill does.")];
 }
 
 // --- third parties ---------------------------------------------------------------------------------
@@ -490,7 +591,7 @@ async function coverageView() {
 }
 
 // --- search ----------------------------------------------------------------------------------------
-const PAGES = [["", "Overview", "overview"], ["cases", "Cases", "cases"], ["activity", "Activity", "activity"], ["third-parties", "Third parties", "parties"], ["policy", "Policy", "policy"], ["coverage", "Coverage", "coverage"]];
+const PAGES = [["", "Overview", "overview"], ["cases", "Cases", "cases"], ["secrets", "Secrets", "secrets"], ["setup", "Setup", "setup"], ["third-parties", "Third parties", "parties"], ["activity", "Activity", "activity"], ["policy", "Policy", "policy"], ["coverage", "Coverage", "coverage"]];
 
 function openSearch() {
   const dialog = $("palette");
@@ -534,7 +635,7 @@ function openSearch() {
 }
 
 // --- routing ---------------------------------------------------------------------------------------
-const VIEWS = { "": overviewView, cases: casesView, activity: activityView, "third-parties": partiesView, policy: policyView, coverage: coverageView };
+const VIEWS = { "": overviewView, cases: casesView, secrets: secretsView, setup: setupView, activity: activityView, "third-parties": partiesView, policy: policyView, coverage: coverageView };
 let current = 0;
 
 function guard(work) {
@@ -571,7 +672,7 @@ async function render() {
 }
 
 function frame() {
-  document.querySelector("nav").append(...PAGES.map(([path, name, sign]) => h("a", { href: "#/" + path }, icon(sign), h("span", {}, name), path === "cases" && h("span", { class: "count", id: "waiting" }))));
+  document.querySelector("nav").append(...PAGES.map(([path, name, sign]) => h("a", { href: "#/" + path }, icon(sign), h("span", {}, name), h("span", { class: "count", id: "n-" + path }))));
   $("find").prepend(icon("search"));
   $("rescan").prepend(icon("refresh"));
   $("theme").append(icon("theme"));
@@ -587,8 +688,12 @@ function frame() {
 }
 
 async function refreshFrame() {
-  const [cases, coverage] = await Promise.all([api("/cases?state=open"), api("/coverage")]);
-  $("waiting").textContent = cases.length || "";
+  const [cases, coverage, secrets, setup] = await Promise.all([api("/cases?state=open"), api("/coverage"), api("/secrets"), api("/setup")]);
+  const count = (page, n, title = null) => { const at = $("n-" + page); at.textContent = n || ""; at.title = title || ""; };
+  const waiting = cases.filter((c) => c.severity !== "info").length;
+  count("cases", waiting, cases.length > waiting && `${waiting} to decide. ${cases.length - waiting} more are only for information.`);
+  count("secrets", secrets.filter((x) => x.state === "in_use" || x.state === "unknown").length);
+  count("setup", setup.findings.filter((f) => f.state === "open").length);
   const last = coverage.imports.map((i) => i.finished_at).filter(Boolean).sort().at(-1);
   $("fresh").textContent = last ? `Scanned ${ago(last)}` : "Not scanned yet";
   $("sight").replaceChildren(h("a", { href: "#/coverage" }, h("p", {}, "Sources visible"), h("ul", { class: "plain" }, SIGHT(coverage).map(([sign, name, seen]) =>
@@ -613,7 +718,7 @@ $("rescan").addEventListener("click", guard(async () => {
   const added = results.reduce((n, r) => n + r.new, 0);
   const bad = results.filter((r) => r.status !== "complete").length;
   say(results.length ? `${plural(added, "new record")}.${bad ? ` ${plural(bad, "source")} not read completely; see Coverage.` : ""}`
-    : "No source is configured yet. Run `agentsentinel scan --claude` in a terminal first.");
+    : "No source is configured yet. Run `agentsentinel start` in a terminal first.");
 }));
 // The page says that data is simulated before it shows any. A failure here is reported by render().
 await api("/status").then((state) => { $("simulated").hidden = !state.simulated; }).catch(() => {});

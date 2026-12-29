@@ -3,7 +3,6 @@
 import json
 
 import anyio
-import pytest
 from conftest import call, ingest, record, result
 
 from agentsentinel import export
@@ -84,7 +83,6 @@ def test_a_review_decision_reaches_the_export(engine):
 
 
 def test_mcp_server_is_read_only(engine):
-    pytest.importorskip("mcp")
     from mcp.client import Client
 
     from agentsentinel.mcp_server import build
@@ -97,5 +95,7 @@ def test_mcp_server_is_read_only(engine):
             return tools, json.loads(answer.content[0].text)
 
     tools, answer = anyio.run(talk)
-    assert tools == {"briefing", "list_cases", "get_case", "search_actions", "list_destinations", "list_third_parties"}
+    assert tools == {
+        "next_steps", "briefing", "check_action", "list_cases", "get_case", "search_actions", "list_secrets", "list_third_parties", "get_setup",
+    }  # fmt: skip
     assert answer["total"] == 2 and "git push" in answer["items"][0]["untrusted"]["command"]

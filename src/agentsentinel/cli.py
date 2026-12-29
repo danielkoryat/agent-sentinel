@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, analyze, config, demo, numbat, policy, services
+from . import __version__, analyze, config, connect, demo, exposure, inventory, numbat, policy, services, transcripts
 from .engine import Engine
 from .textutil import fmt_ts, now_ts, parse_ts
 
@@ -78,17 +78,28 @@ def scan(
         list[Path] | None, typer.Option(help="Folder that contains a .claude directory. Repeatable.")
     ] = None,
     claude: Annotated[bool, typer.Option("--claude", help="Read this user's own Claude Code transcripts.")] = False,
+    agent: Annotated[
+        list[str] | None, typer.Option(help="Read another agent's transcripts, for example codex. Repeatable.")
+    ] = None,
+    setup: Annotated[
+        bool, typer.Option("--setup", help="Read the settings of the agents: MCP servers, hooks, plugins, skills.")
+    ] = False,
     full: Annotated[bool, typer.Option("--full", help="Read unchanged files again as well.")] = False,
 ) -> None:
     """Import transcripts through Numbat. Reads only what you name here; later scans repeat it."""
     engine = _engine()
-    if not path and not claude and not engine.store.one("SELECT 1 AS x FROM sources"):
-        raise typer.BadParameter("name a source: --claude for your own transcripts, or --path FOLDER")
+    named = [*(["claude"] if claude else []), *(agent or [])]
+    if unknown := [a for a in named if a not in numbat.AGENTS]:
+        raise typer.BadParameter(f"unknown agent {unknown[0]}; use one of {', '.join(numbat.AGENTS)}")
+    if not path and not named and not setup and not engine.store.one("SELECT 1 AS x FROM sources"):
+        raise typer.BadParameter("name a source: --claude for your own transcripts, --setup, or --path FOLDER")
     for p in path or []:
         _show_import(engine.scan("path", str(p), full))
-    if claude:
-        _show_import(engine.scan("agent", "claude", full))
-    if not path and not claude:
+    for name in named:
+        _show_import(engine.scan("agent", name, full))
+    if setup:
+        _show_import(engine.scan("setup", "all"))
+    if not path and not named and not setup:
         for r in engine.rescan(full):
             _show_import(r)
 
@@ -121,6 +132,8 @@ def briefing(days: float = 1, as_json: AsJson = False) -> None:
         return _print_json(b)
     if b["simulated"]:
         _say(demo.NOTICE, "yellow")
+    if b["steps"]:
+        _say(f"Do next: {b['steps'][0]['title']}. Run `agentsentinel next` for the list.", "bold")
     t = b["totals"]
     _say(f"{b['from']} to {b['to']}", "dim")
     _say(
@@ -134,6 +147,216 @@ def briefing(days: float = 1, as_json: AsJson = False) -> None:
     _say("\nWhat could not be seen", "bold")
     for gap in b["coverage"]["gaps"]:
         _say(f"  {gap}", "yellow")
+
+
+@app.command("next")
+def next_command(limit: int = 10, as_json: AsJson = False) -> None:
+    """What to do now, most important first."""
+    found = _engine().steps()
+    if as_json:
+        return _print_json(found)
+    if found["simulated"]:
+        _say(demo.NOTICE, "yellow")
+    if not found["open"]:
+        _say("Nothing to do. Check the coverage gaps in `agentsentinel briefing` before reading that as safe.", "green")
+    for number, s in enumerate(found["open"][:limit], 1):
+        line = Text(f"\n{number:>2}. ")
+        line.append(f"{s['severity']:<8}", STYLE[s["severity"]])
+        line.append(f" {s['title']}", "bold")
+        console.print(line)
+        _say(f"    {s['because']}")
+        for name in s.get("names", [])[:4]:
+            _say(f"      {name}", "dim")
+        _say(f"    Do: {s['do']}", "cyan")
+    if found["done"]:
+        _say(f"\nDone lately: {len(found['done'])}", "dim")
+        for s in found["done"][:5]:
+            _say(f"  {s['closed_at'][:10]}  {s['title']}", "dim")
+
+
+@app.command()
+def secrets(
+    check: Annotated[
+        bool, typer.Option("--check", help="Compare them with your .env and settings files, on this computer.")
+    ] = False,
+    replaced: Annotated[str | None, typer.Option(help="Mark this key as replaced.", metavar="KEY")] = None,
+    harmless: Annotated[str | None, typer.Option(help="Mark this key as harmless.", metavar="KEY")] = None,
+    as_json: AsJson = False,
+) -> None:
+    """Keys and passwords that appeared in agent sessions. Shows the kind and the last characters, never the value."""
+    engine = _engine()
+    for key, state in ((replaced, "closed"), (harmless, "ignored")):
+        if key:
+            engine.set_mark(key, state)
+    if check:
+        r = engine.check_secrets()
+        _say(
+            f"Read {r['files']} files. {r['found']} of the exposed keys are still in them.",
+            "yellow" if r["found"] else "green",
+        )
+    found = engine.secrets()
+    if as_json:
+        return _print_json(found)
+    for state, meaning in exposure.STATES.items():
+        items = [s for s in found if s["state"] == state]
+        if items:
+            _say(f"\n{meaning} ({len(items)})", "bold")
+        for s in items:
+            _say(f"  {s['name']:<22} {s['hint']:<28} {len(s['sessions'])} sessions  {s['key']}")
+            for file in s["files"]:
+                _say(f"      in {file}", "yellow")
+
+
+@app.command()
+def setup(
+    reviewed: Annotated[bool, typer.Option("--reviewed", help="Remember this state. Later changes stand out.")] = False,
+    accept: Annotated[str | None, typer.Option(help="Accept this finding.", metavar="KEY")] = None,
+    as_json: AsJson = False,
+) -> None:
+    """What your agents are set up to use, and which settings are risky."""
+    engine = _engine()
+    if accept:
+        engine.set_mark(accept, "accepted")
+    found = engine.accept_setup() if reviewed else engine.setup()
+    if as_json:
+        return _print_json(found)
+    if not found["read"]:
+        return _say("Not read yet. Run `agentsentinel scan --setup`.")
+    for f in found["findings"]:
+        line = Text(f"\n{f['severity']:<8}", STYLE[f["severity"]])
+        line.append(f" {f['title']}", "bold")
+        line.append("" if f["state"] == "open" else "  accepted", "dim")
+        console.print(line)
+        for text in (f["path"], f["why"], f"Do: {f['fix']}", f"Seen in: {f['source']}", f["key"]):
+            _say(f"         {text}", "" if text == f["why"] else "dim")
+    _say(f"\n{len(found['items'])} items for {', '.join(inventory.AGENTS[a] for a in found['agents'])}", "bold")
+    for i in found["items"]:
+        if i["review"] != "reviewed" and i["kind"] in ("mcp", "hook", "plugin"):
+            _say(f"  {i['review']:<8} {inventory.KINDS[i['kind']]:<11} {i['label']}  {i['detail'][:100]}")
+
+
+@app.command()
+def actions(
+    text: Annotated[str, typer.Argument(help="Part of a command, file, address or tool name.")] = "",
+    allowed_by: Annotated[str | None, typer.Option(help=f"Who approved it: {', '.join(transcripts.APPROVERS)}")] = None,
+    limit: int = 25,
+    as_json: AsJson = False,
+) -> None:
+    """Search recorded actions, newest first."""
+    found = _engine().actions(q=text, approver=allowed_by, limit=max(1, min(limit, 500)))
+    if as_json:
+        return _print_json(found)
+    for a in found["items"]:
+        what = a["command"] or a["file_path"] or a["url"] or a["mcp"] or a["tool"]
+        _say(f"{a['ts'][:19]}  {a['status']:<9}  {transcripts.APPROVERS[a['approval']['by']]:<20.20}  {what}")
+    _say(f"{min(len(found['items']), limit)} of {found['total']}", "dim")
+
+
+@app.command()
+def check(
+    command: Annotated[str | None, typer.Option(help="A command line.")] = None,
+    shell: Annotated[str, typer.Option(help="bash or powershell")] = "powershell",
+    file: Annotated[str | None, typer.Option(help="A file that would be written.")] = None,
+    url: str | None = None,
+    project: Annotated[Path | None, typer.Option(help="The project folder. Default: the current folder.")] = None,
+    as_json: AsJson = False,
+) -> None:
+    """What would your policy say about an action? Nothing runs."""
+    if not (command or file or url):
+        raise typer.BadParameter("give --command, --file or --url")
+    tool = "WebFetch" if url else "Write" if file else "PowerShell" if shell == "powershell" else "Bash"
+    given = {"url": url} if url else {"file_path": file} if file else {"command": command}
+    found = _engine().preflight(tool, given, str(project or Path.cwd()))
+    if as_json:
+        return _print_json(found)
+    _say({"no_rule": "No rule matches. That is no proof that it is safe.", "ask": "Your policy wants you to be asked.",
+          "deny": "Your policy forbids this.", "conflict": "Your policy both allows and forbids this."}[found["verdict"]], STYLE.get(found["severity"] or "", ""))  # fmt: skip
+    for r in found["rules"]:
+        _say(f"  {r['title']}. {r['why'] or ''}")
+
+
+# --- connecting agents ----------------------------------------------------------------------------------
+def _carry_out(changes: list, dry_run: bool, yes: bool) -> bool:
+    for c in changes:
+        _say(f"  {c.what} {c.path}")
+    if dry_run or not changes:
+        return False
+    if not yes:
+        typer.confirm("Do this?", abort=True)
+    connect.apply(changes)
+    return True
+
+
+def _agents(names: list[str] | None, every: bool) -> list[str]:
+    if every:
+        return connect.installed()
+    if not names:
+        raise typer.BadParameter(f"name an agent ({', '.join(inventory.AGENTS)}) or use --all")
+    return names
+
+
+@app.command("connect")
+def connect_command(
+    agent: Annotated[list[str] | None, typer.Argument(help="claude, codex, cursor, gemini or copilot")] = None,
+    every: Annotated[bool, typer.Option("--all", help="Every agent that is installed here.")] = False,
+    ask: Annotated[
+        bool, typer.Option("--ask", help="Claude Code only: let it ask you when a rule of high severity matches.")
+    ] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what would change.")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask.")] = False,
+) -> None:
+    """Give a coding agent the AgentSentinel tools and skill. Claude Code also gets the hook that keeps the ledger."""
+    engine = _engine()
+    for name in _agents(agent, every):
+        changes = connect.plan(engine.settings, name, "ask" if ask else "witness")
+        _say(f"\n{inventory.AGENTS[name]}: " + (f"{len(changes)} changes" if changes else "already connected"), "bold")
+        if _carry_out(changes, dry_run, yes):
+            _say("  Connected. It takes effect in new sessions.", "green")
+    if ask and not dry_run:
+        _say("The hook asks. It never allows or refuses a call by itself.", "dim")
+
+
+@app.command()
+def disconnect(
+    agent: Annotated[list[str] | None, typer.Argument(help="claude, codex, cursor, gemini or copilot")] = None,
+    every: Annotated[bool, typer.Option("--all", help="Every connected agent.")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Only show what would change.")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask.")] = False,
+) -> None:
+    """Take out everything that `connect` added."""
+    engine = _engine()
+    for name in _agents(agent, every):
+        changes = connect.plan_removal(engine.settings, name)
+        _say(f"\n{inventory.AGENTS[name]}: " + (f"{len(changes)} changes" if changes else "not connected"), "bold")
+        if _carry_out(changes, dry_run, yes):
+            _say("  Disconnected.", "green")
+
+
+@app.command()
+def start(
+    port: int = 8377,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask.")] = False,
+) -> None:
+    """The first run in one command: get Numbat, read your agents' records, and open the results."""
+    engine = _engine()
+    try:
+        numbat.find(engine.settings)
+    except numbat.NumbatError:
+        _say("AgentSentinel reads transcripts with Numbat, an open-source program by Perplexity.")
+        if not yes:
+            typer.confirm("Download the pinned version from GitHub and check its hash?", abort=True)
+        numbat.install(engine.settings)
+    if not engine.store.one("SELECT 1 AS x FROM sources"):
+        here = [a for a in ("claude", "codex") if a in connect.installed()]
+        _say(f"This reads the transcripts of {', '.join(inventory.AGENTS[a] for a in here) or 'no agent'} and the settings of all agents. "
+             "It stays on this computer. A first run over several gigabytes takes minutes.")  # fmt: skip
+        if not yes:
+            typer.confirm("Read them now?", abort=True)
+        for name in here:
+            _show_import(engine.scan("agent", name))
+        _show_import(engine.scan("setup", "all"))
+    _serve(engine, port, open_browser)
 
 
 GROUPS = ["suspicious", "rejected", "unfamiliar", "known", "approved"]
@@ -270,10 +493,8 @@ def _serve(engine: Engine, port: int, open_browser: bool) -> None:
 @app.command()
 def mcp() -> None:
     """Run the read-only MCP server on stdio."""
-    try:
-        from .mcp_server import build
-    except ImportError as error:
-        raise typer.BadParameter("install the extra first: pip install agentsentinel[mcp]") from error
+    from .mcp_server import build
+
     build(_engine()).run("stdio")
 
 
@@ -294,9 +515,11 @@ def run_demo(
     folder.mkdir(parents=True)
     paths = demo.write(folder)
     (folder / "home").mkdir()
+    shutil.move(paths["guard"], folder / "home" / "guard")
     # A JSON string is also a valid TOML string, backslashes included.
     (folder / "home" / "config.toml").write_text(
-        f"simulated = true\nnumbat_path = {json.dumps(str(binary))}\n", "utf-8"
+        f"simulated = true\nnumbat_path = {json.dumps(str(binary))}\nuser_home = {json.dumps(str(paths['user']))}\n",
+        "utf-8",
     )
     engine = Engine(folder / "home")
     shutil.copyfile(paths["policy"], engine.settings.policy_path)
@@ -305,9 +528,11 @@ def run_demo(
         engine.scan("path", str(paths["transcripts"])),
         engine.import_file("sysmon", paths["sysmon"]),
         engine.import_file("network", paths["network"]),
+        engine.scan("setup", "all"),
     ):
         _show_import(result)
     engine.import_file("permissions", paths["settings"])
+    engine.check_secrets()
     _say(f"Data directory: {engine.settings.home}")
     if run_server:
         _serve(engine, port, open_browser)
@@ -349,6 +574,17 @@ def doctor() -> None:
             _say(f"  {w}", "yellow")
     except policy.PolicyError as error:
         _say(f"Policy: {error}", "red")
+    modes = {
+        "tools": "tools and skill",
+        "witness": "tools, skill and ledger",
+        "ask": "tools, skill, ledger and questions",
+    }
+    found = connect.connected(engine.settings)
+    for name in connect.installed():
+        _say(
+            f"{inventory.AGENTS[name]}: {modes[found[name]] if name in found else 'not connected'}",
+            "green" if name in found else "",
+        )
     for gap in engine.coverage()["gaps"]:
         _say(f"  {gap}", "yellow")
 

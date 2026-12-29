@@ -303,3 +303,27 @@ def test_an_older_database_is_refused_clearly(tmp_path):
     db.close()
     with pytest.raises(RuntimeError, match="earlier development version"):
         Store(tmp_path / "old.db")
+
+
+@pytest.mark.parametrize(
+    "pattern", ["git push*--force*", "GIT*", "*", "[a-c]url*", "?url", "curl", "\\*x*", "!git*", "a|b*", "{a,b}*", ""]
+)
+def test_the_shortcut_for_text_patterns_changes_nothing(pattern):
+    from agentsentinel import textutil
+
+    texts = [
+        "git push --force",
+        "Git Push -x --FORCE",
+        "git",
+        "curl",
+        "burl x",
+        "*x",
+        "!git x",
+        "a|b",
+        "{a,b}",
+        "",
+        "\u212acurl",
+        "g\u0131t push",
+    ]
+    for text in texts:
+        assert textutil.text_matches(text, [pattern]) == textutil._text_matcher((pattern,)).match(text), (pattern, text)

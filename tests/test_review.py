@@ -37,7 +37,7 @@ def test_odd_dns_names(engine, tmp_path, name):
     )
     r = load(engine.store, engine.settings, tmp_path, s)
     engine.refresh()
-    assert engine.briefing(365) and engine.destinations()
+    assert engine.briefing(365) and engine.steps()
     assert r["status"] == ("complete" if name == "bücher.test" else "partial")
 
 

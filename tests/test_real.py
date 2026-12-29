@@ -17,7 +17,8 @@ import pytest
 from conftest import FIXTURE, NOW_TS, REAL_ENV, call, ingest, real_numbat, record, result
 from typer.testing import CliRunner
 
-from agentsentinel import cli
+from agentsentinel import cli, demo
+from agentsentinel.textutil import now_ts
 from agentsentinel.web import create_app
 
 NUMBAT = real_numbat()
@@ -59,12 +60,12 @@ def test_command_line(demo_home, tmp_path):
     assert not (tmp_path / "default-home").exists()  # the demo leaves the user's own directory alone
     assert "SIMULATED" in run("briefing")
     found = json.loads(run("cases", "--json"))
-    assert len(found) == 11
+    assert len(found) == 12
     assert found[0]["title"] in run("case", found[0]["id"])
     run("mark", found[0]["id"], "expected", "--note", "x")
     run("mark", found[0]["id"], "nonsense", code=2)
     assert "partial" in run("scan")  # repeats the configured source
-    assert len(json.loads(run("cases", "--state", "open", "--json"))) == 10
+    assert len(json.loads(run("cases", "--state", "open", "--json"))) == 11
     assert "githud.test" in run("third-parties") and "githud.test" not in run("third-parties", "--group", "known")
     run("decide", "github", "atlassian", "npm", "--finish")
     assert "approved (4)" not in run("third-parties") and "approved (3)" in run("third-parties")
@@ -74,6 +75,62 @@ def test_command_line(demo_home, tmp_path):
     run("purge", code=2)
     run("purge", "--all", "--yes")
     assert json.loads(run("cases", "--json")) == []
+
+
+CODEX = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+
+
+@needs_numbat
+def test_a_codex_session_is_read(tmp_path, monkeypatch):
+    """One invented session in the format of Codex's own files. Nothing real is read: the home folder is a new one."""
+    monkeypatch.setenv("AGENTSENTINEL_NUMBAT", NUMBAT)
+    root = tmp_path / "user" / ".codex"
+    monkeypatch.setenv("CODEX_HOME", str(root))
+    key = "glpat-" + "Zk3nQ8vTr5Lx" + "W2yBm7HcD4"
+    at = f"{now_ts()[:10]}T00:00:0"
+
+    def call(n, name, arguments, output):
+        return [
+            {"type": "function_call", "name": name, "arguments": json.dumps(arguments), "call_id": f"call_{n}"},
+            {"type": "function_call_output", "call_id": f"call_{n}", "output": output},
+        ]
+
+    items = [
+        *call(1, "shell", {"command": ["bash", "-lc", "git push --force origin main"]}, "done"),
+        *call(2, "shell", {"command": ["powershell.exe", "-NoProfile", "-Command", "Get-Content $HOME\\.aws\\credentials"]}, "x"),
+        *call(3, "shell_command", {"command": "glab auth status --show-token"}, f"Token: {key}"),
+    ]  # fmt: skip
+    meta = {
+        "id": CODEX,
+        "timestamp": at + "0Z",
+        "cwd": "C:\\work\\shop",
+        "originator": "codex_cli_rs",
+        "cli_version": "0.50.0",
+    }
+    lines = [{"timestamp": at + "0Z", "type": "session_meta", "payload": meta}]
+    lines += [{"timestamp": f"{at}{n}Z", "type": "response_item", "payload": p} for n, p in enumerate(items, 1)]
+    folder = root / "sessions" / "2026" / "12" / "01"
+    folder.mkdir(parents=True)
+    (folder / f"rollout-2026-12-01T00-00-00-{CODEX}.jsonl").write_text(
+        "\n".join(map(json.dumps, lines)) + "\n", "utf-8"
+    )
+
+    def run(*args):
+        r = CliRunner().invoke(cli.app, ["--home", str(tmp_path / "h"), *args])
+        assert r.exit_code == 0, r.output
+        return r.output
+
+    run("scan", "--agent", "codex")
+    actions = {a["command"] for a in json.loads(run("actions", "--json"))["items"]}
+    assert "git push --force origin main" in actions and "Get-Content $HOME\\.aws\\credentials" in actions
+    assert {c["rule"]["id"] for c in json.loads(run("cases", "--json")) if c.get("rule")} == {
+        "git-force-push",
+        "credential-files",
+    }
+    (found,) = json.loads(run("secrets", "--json"))
+    assert found["kind"] == "gitlab" and found["origins"] == ["glab auth status --show-token"]
+    assert found["projects"] == ["C:\\work\\shop"] and found["last_ts"]
+    assert key not in run("secrets") + run("secrets", "--json")
 
 
 def test_scan_needs_a_named_source(tmp_path):
@@ -139,7 +196,8 @@ HOSTILE = '<img src=x onerror="document.title=`owned`"><script>document.title="o
 @pytest.fixture
 def page(engine, monkeypatch):
     """The UI in the installed Chrome or Edge, over data that tries to break out."""
-    monkeypatch.setattr("agentsentinel.analyze.now_ts", lambda: NOW_TS)  # the period of the recorded demo
+    monkeypatch.setattr("agentsentinel.analyze.now_ts", lambda: NOW_TS)
+    engine.scan("setup", "all")  # the period of the recorded demo
     sync = pytest.importorskip("playwright.sync_api")
     import uvicorn
 
@@ -196,6 +254,12 @@ def test_user_interface(page, engine):
     routes = [
         "#/?days=30",
         "#/cases?state=",
+        "#/cases?area=loss",
+        "#/secrets",
+        "#/setup",
+        "#/setup?tab=items",
+        "#/setup?tab=ledger",
+        "#/setup?tab=connect",
         f"#/cases/{push}",
         "#/activity",
         "#/sessions/hostile",
@@ -207,19 +271,44 @@ def test_user_interface(page, engine):
     ]
     for route in routes:
         page.goto(page.root + route)
-        page.wait_for_function("document.title.endsWith('- AgentSentinel')")
+        page.wait_for_selector("main:not([aria-busy]) h1")
         page.wait_for_load_state("networkidle")
+        assert page.title().endswith("- AgentSentinel"), route
         assert page.locator("main h1").count() == 1, route
         assert page.locator("main img, main script").count() == 0, route
         assert "could not be loaded" not in page.locator("h1").inner_text(), route
         assert page.title() != "owned"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), route
 
-    # The risk map leads to a case.
+    # A cell of the risk map leads to the cases that it counts, whatever the project is called.
     page.goto(page.root + "#/?days=30")
-    page.locator(".flow .node").first.wait_for()
-    assert page.locator(".wires .wire").count() >= 2 and page.locator(".columns .column").count() >= 28
-    assert page.locator(".wires .wire").first.get_attribute("href").startswith("#/cases/case-")
+    row = page.locator(".matrix tbody tr").filter(has=page.locator('th[title*="<img"]'))
+    row.wait_for()
+    row.locator("a.cell").first.click()
+    page.locator(".cases .case", has_text="Force push").wait_for()
+    assert page.locator(".cases .case").count() == 1
+
+    # A step can be put aside and comes back.
+    page.goto(page.root + "#/?days=30")
+    title = page.locator(".lead h2").inner_text()
+    page.locator(".lead").get_by_role("button", name="Remind me in a week").click()
+    page.locator("details.fold", has_text="Put aside: 1").wait_for()
+    assert page.locator(".lead h2").inner_text() != title
+    page.locator("details.fold summary", has_text="Put aside: 1").click()
+    page.locator(".fold .step summary", has_text=title).click()
+    page.get_by_role("button", name="Put back").click()
+    page.locator(".lead h2", has_text=title).wait_for()
+
+    # A secret is marked by the user, and the list never holds a value.
+    page.goto(page.root + "#/secrets")
+    card = page.locator(".secret", has_text="Stripe live key")
+    card.get_by_role("button", name="I replaced it").click()
+    page.locator(".secret.closed", has_text="Stripe live key").wait_for()
+    assert demo.STRIPE not in page.content()
+
+    page.goto(page.root + "#/activity")
+    page.locator(".columns .column").first.wait_for()
+    assert page.locator(".columns .column").count() >= 28
 
     # Search from the keyboard, with text that tries to break out.
     page.keyboard.press("Control+k")

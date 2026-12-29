@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agentsentinel import analyze, demo, numbat, policy
+from agentsentinel import analyze, demo, numbat, policy, transcripts
 from agentsentinel.config import Settings
 from agentsentinel.engine import Engine
 from agentsentinel.store import Store
@@ -45,13 +45,16 @@ def engine(tmp_path):
     """An engine that holds the recorded demo."""
     home = tmp_path / "home"
     home.mkdir()
-    (home / "config.toml").write_text(f"retention_days = {FOREVER}\nsimulated = true\n", "utf-8")
-    e = Engine(home)
     files = tmp_path / "files"
     files.mkdir()
     paths = demo.write(files, NOW)
+    user = json.dumps(str(paths["user"]))
+    (home / "config.toml").write_text(f"retention_days = {FOREVER}\nsimulated = true\nuser_home = {user}\n", "utf-8")
+    paths["guard"].rename(home / "guard")
+    e = Engine(home)
     e.settings.policy_path.write_text(demo.POLICY, "utf-8")
     numbat.ingest(e.store, e.settings, FIXTURE.read_bytes().splitlines(), "path:fixture")
+    transcripts.read(e.store, e.settings, "path", str(paths["transcripts"]))
     e.import_file("sysmon", paths["sysmon"])
     e.import_file("network", paths["network"])
     e.import_file("permissions", paths["settings"])

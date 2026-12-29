@@ -1,0 +1,12 @@
+{
+  "name": "agentsentinel",
+  "owner": { "name": "AgentSentinel" },
+  "metadata": { "description": "Local security review for coding agents" },
+  "plugins": [
+    {
+      "name": "agentsentinel",
+      "source": "./src/agentsentinel/plugin",
+      "description": "Ask what your coding agents did, what they exposed and what to fix. Everything stays on this computer."
+    }
+  ]
+}

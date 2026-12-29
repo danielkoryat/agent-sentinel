@@ -40,6 +40,9 @@ def record(binary: Path) -> str:
             text = json.dumps(r, ensure_ascii=False)
             for form in (str(root), root.as_posix()):
                 text = text.replace(json.dumps(form)[1:-1], "C:/fixture")
+            # The database keeps only fingerprints of these, so the fixture does not need them either.
+            for secret in (demo.GITLAB, demo.STRIPE, demo.AWS):
+                text = text.replace(secret, demo.FAKE_TOKEN)
             lines.append(text)
         return "\n".join(sorted(lines, key=lambda x: json.loads(x)["record_type"] == "scan_summary")) + "\n"
 

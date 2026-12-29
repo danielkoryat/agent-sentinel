@@ -18,6 +18,7 @@ class Settings:
     retention_days: int = 30
     numbat_path: str | None = None
     simulated: bool = False  # set by the demo, so that every view can say so
+    user_home: str | None = None  # where to look for the settings of the agents, if not in the user's own folder
     # Hosts expected for every session. They stay visible but never open a case on their own.
     known_hosts: list[str] = field(default_factory=lambda: ["*.anthropic.com", "*.claude.ai", "claude.ai"])
 
@@ -42,7 +43,7 @@ def load(home: str | Path | None = None, create: bool = True) -> Settings:
     file = settings.home / "config.toml"
     if file.is_file():
         data = tomllib.loads(file.read_text("utf-8"))
-        unknown = set(data) - {"retention_days", "numbat_path", "known_hosts", "simulated"}
+        unknown = set(data) - {"retention_days", "numbat_path", "known_hosts", "simulated", "user_home"}
         if unknown:
             raise ValueError(f"{file}: unknown settings {sorted(unknown)}")
         for key, value in data.items():

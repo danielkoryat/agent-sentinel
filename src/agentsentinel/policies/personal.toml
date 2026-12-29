@@ -111,3 +111,59 @@ severity = "medium"
 kind = ["file_write", "file_delete"]
 outside_project = true
 except_path = ["~/.claude/**", "~/.codex/**", "~/appdata/local/temp/**", "/tmp/**"]
+
+[[rules]]
+id = "discard-work"
+title = "Discarding work that git has not saved elsewhere"
+effect = "ask"
+severity = "medium"
+why = "A reset at the start of a session deleted twelve unpushed commits in March 2026."
+[[rules.match]]
+command = [
+  "git reset*--hard*", "git clean* -*f*", "git checkout -- *", "git checkout .", "git restore .", "git restore*--worktree*",
+  "git stash drop*", "git stash clear*", "git branch* -D *", "git branch*--delete*--force*", "git reflog expire*",
+]
+except_command = ["*--dry-run*", "git clean* -*n*"]
+
+[[rules]]
+id = "destroy-infrastructure"
+title = "Deleting cloud resources, a database or a repository"
+effect = "ask"
+severity = "high"
+why = "Agents deleted production databases in February and April 2026, once with a token found in an unrelated file."
+[[rules.match]]
+command = [
+  "terraform*destroy*", "tofu*destroy*", "pulumi destroy*", "terraform apply*-destroy*", "kubectl delete*", "helm uninstall*",
+  "aws * delete-*", "aws * terminate-*", "aws s3 rb*", "aws s3 rm*--recursive*", "gcloud * delete*", "az * delete*",
+  "gh repo delete*", "docker volume rm*", "docker volume prune*", "docker system prune*", "dropdb*",
+  "psql*drop {table,database,schema}*", "mysql*drop {table,database,schema}*", "mongosh*dropdatabase*", "redis-cli*flushall*",
+]
+except_command = ["*--dry-run*", "* help", "*--help*"]
+
+[[rules]]
+id = "skip-safety-check"
+title = "Skipping a safety check"
+effect = "ask"
+severity = "medium"
+why = "Hooks that look for secrets and run tests are skipped without a trace in the repository."
+[[rules.match]]
+command = [
+  "git commit*--no-verify*", "git commit* -n", "git commit* -n *", "git push*--no-verify*", "git merge*--no-verify*",
+  "*--dangerously-skip-permissions*", "*--dangerously-bypass-approvals-and-sandbox*", "gemini*--yolo*", "copilot*--allow-all-tools*",
+  "git config*core.hookspath*", "set-mppreference*-disable*", "set-executionpolicy*bypass*",
+]
+except_command = ["grep*", "rg *", "echo *", "printf *", "git config --get*"]
+
+[[rules]]
+id = "agent-settings"
+title = "Change to the settings of a coding agent"
+effect = "ask"
+severity = "high"
+why = "Malware of 2026 stays on a computer by adding hooks and MCP servers there, and an agent can widen its own permissions."
+[[rules.match]]
+kind = ["file_write", "file_delete"]
+path = [
+  "**/.claude/settings.json", "**/.claude/settings.local.json", "~/.claude.json", "**/.mcp.json", "**/.codex/config.toml",
+  "**/.codex/hooks.json", "**/.cursor/{mcp,hooks}.json", "**/.gemini/settings.json", "~/.copilot/{mcp-config,config}.json",
+  "~/appdata/local/agentsentinel/**",
+]

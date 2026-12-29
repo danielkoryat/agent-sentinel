@@ -1,10 +1,12 @@
 # Data model
 
 ```text
-transcripts -> Numbat -> events, findings -.
-Sysmon XML  ------------> processes, network -+-> actions, links -> cases -> web UI, CLI, export, MCP
-network NDJSON ---------> network ----------'                        ^
-                                              policy, your decisions -'
+transcripts -> Numbat --------> events, findings -----.
+transcripts -> second reader -> approvals, secrets ---|
+Sysmon XML  ------------------> processes, network ---+-> actions, links -> cases -> steps -> web UI, CLI, export, MCP
+network NDJSON ---------------> network --------------|                       ^
+agent settings ---------------> inventory ------------|                       |
+hook -------------------------> ledger ---------------'  policy, your decisions
 ```
 
 Imported observations are kept as they arrived. Actions, links and cases are rebuilt from them after every
@@ -26,6 +28,40 @@ Both appear, and the coverage gaps say so.
 If one record says a call was stopped and another says it ran, the status follows the one that ran, and the
 case has low confidence and names the contradiction. The same applies if the transcript says a call was stopped
 and Sysmon shows a shell with exactly that command.
+
+## Who approved a call
+
+| Value | Meaning |
+|---|---|
+| `person` | Somebody confirmed the prompt |
+| `rule` | A permission rule that was saved earlier |
+| `classifier` | The model that judges calls in auto mode |
+| `mode` | Nobody: the permission mode allows everything |
+| `hook` | A hook answered |
+| `tool` | The tool itself needs no permission |
+| `unknown` | The transcript does not say |
+
+An action that needs approval by your policy and that a person confirmed is listed as information, not as a problem.
+
+## Steps
+
+`steps` are derived from the state after each import, so they need no history of alerts.
+
+| State | When |
+|---|---|
+| `open` | The problem exists now |
+| `later` | You put it aside for 7 days. It returns earlier if its severity changes |
+| `done` | It was open once, and is not derived any more |
+
+## Secrets
+
+`in_use`: the comparison found the value in a file. `replaced`: a file held it once and does not any more. `closed`: you
+marked it as replaced. `ignored`: you marked it as harmless. `unknown`: none of these.
+
+## Ledger
+
+One JSON object per line in `guard/ledger.jsonl`: `ts`, `agent`, `session`, `call`, `tool`, `mode`, `asked` (ids of the
+rules), `ms`, `previous` and `hash`. `hash` covers the line without itself, and `previous` is the hash of the line before.
 
 ## Link level between a network record and an action
 
@@ -56,6 +92,18 @@ run. `expected` is the exception: it covers repeats.
 A third party is a service from the built-in list (`catalog.toml`), a registered domain, a public address, or an
 MCP server that the list does not know. Hosts under shared hosting, such as `name.github.io`, count one by one,
 because anybody can publish there. This computer, the local network and reserved example names are left out.
+
+| Group | A case opens when |
+|---|---|
+| Approved | One command names a secret file and sends to the service. Nothing else |
+| Known, not approved | Information was sent |
+| Unknown | Information was sent, or code was downloaded |
+| Suspicious: a bare address, a paste or request-collecting site, a tunnel, a name that imitates another | The agent asked for any contact. Its severity follows the action |
+| Not allowed, by your choice | The agent asked for any contact. Nothing is blocked |
+
+On the first visit you go through one list and approve what you use on purpose. Until you finish it, well-known
+services open no cases. You can change a decision at any time, on the screen or with
+`agentsentinel decide github --as approved`.
 
 `flow` says what the agent asked for, strongest first:
 

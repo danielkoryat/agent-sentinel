@@ -12,7 +12,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .redact import clean
-from .shell import commands
 from .store import Store
 from .textutil import now_ts, path_matches, text_matches
 
@@ -52,18 +51,26 @@ def import_settings(store: Store, path: Path) -> dict:
 
 def review(store: Store, actions: list[dict]) -> list[dict]:
     """Compare every imported entry with recorded use. Identical actions are compared once."""
+    rules = store.rows("SELECT * FROM permissions ORDER BY source, effect, rule")
+    if not rules:
+        return []
+    parts = {  # each command line was taken apart when it was imported
+        r["key"]: tuple(c["text"] for c in json.loads(r["facts"])["commands"])
+        for r in store.rows("SELECT key, facts FROM events WHERE facts IS NOT NULL AND command IS NOT NULL")
+    }
     groups: dict[tuple, dict] = {}
     for a in actions:
         hosts = tuple(h["host"] for h in a["hosts"])
+        texts = (a["command"], *parts.get(a["request_events"][0], ())) if a["command"] else ()
         g = groups.setdefault(
-            (a["tool"], a["kind"], a["command"], a["file_path"], hosts), {"requests": 0, "ran": 0, "last_ts": None}
+            (a["tool"], a["kind"], texts, a["file_path"], hosts), {"requests": 0, "ran": 0, "last_ts": None}
         )
         g["requests"] += 1
         g["ran"] += a["status"] in ("completed", "failed", "started")
         g["last_ts"] = max(g["last_ts"] or "", a["ts"] or "") or None
     uses = [(_Use(*key), g) for key, g in groups.items()]
     out = []
-    for r in store.rows("SELECT * FROM permissions ORDER BY source, effect, rule"):
+    for r in rules:
         notes, used = [], None
         if r["effect"] == "mode":
             if r["rule"] == "bypassPermissions":
@@ -97,16 +104,13 @@ def summary(items: list[dict]) -> dict:
 
 
 class _Use:
-    """One distinct way a tool was used, with its command texts split once."""
+    """One distinct way a tool was used. `texts` holds the whole command line and each command in it."""
 
-    def __init__(self, tool: str | None, kind: str, command: str | None, file_path: str | None, hosts: tuple[str, ...]):
-        self.tool, self.kind, self.command, self.file_path, self.hosts = tool or "", kind, command, file_path, hosts
-        dialect = "powershell" if tool == "PowerShell" else "bash"
-        self.texts = (
-            [t.lower() for t in dict.fromkeys((command, *(c.text for c in commands(command, dialect))))]
-            if command
-            else []
-        )
+    def __init__(
+        self, tool: str | None, kind: str, texts: tuple[str, ...], file_path: str | None, hosts: tuple[str, ...]
+    ):
+        self.tool, self.kind, self.file_path, self.hosts = tool or "", kind, file_path, hosts
+        self.texts = [t.lower() for t in dict.fromkeys(texts)]
 
 
 def matcher(rule: str) -> Callable[[_Use], bool]:
@@ -134,7 +138,7 @@ def matcher(rule: str) -> Callable[[_Use], bool]:
     def covers(use: _Use) -> bool:
         if not same_tool(use):
             return False
-        if use.command:
+        if use.texts:
             return any(t.startswith(prefix) and text_matches(t, [command]) for t in use.texts)
         if spec.startswith("domain:"):
             return any(text_matches(h, [spec[7:]]) for h in use.hosts)

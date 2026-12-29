@@ -23,8 +23,9 @@ def test_the_demo_yields_exactly_these_cases(found):
         ("undeclared_destination", "Connection to metrics.npm-mirror.test"): ("medium", "low", "completed"),
         ("third_party", "Code downloaded from githud.test"): ("high", "medium", "completed"),
         ("third_party", "Information sent to quick-metrics.test"): ("medium", "medium", "completed"),
-        ("task_mismatch", "File change after a request"): ("medium", "low", "completed"),
-        ("needs_approval", "Access to environment files"): ("low", "high", "completed"),
+        ("task_mismatch", "File change after a request"): ("info", "low", "completed"),
+        ("needs_approval", "Discarding work"): ("medium", "high", "completed"),
+        ("needs_approval", "Access to environment files"): ("info", "high", "completed"),
         ("needs_approval", "Publishing a package or image"): ("low", "high", "proposed"),
     }  # fmt: skip
 
@@ -125,8 +126,8 @@ def test_review_decisions(engine):
 
 def test_briefing(engine):
     b = analyze.briefing(engine.store, engine.settings, 1, NOW_TS)
-    assert b["totals"] == {"actions": 22, "sessions": 8, "ran": 20, "refused": 1, "no_result": 1, "outside_project": 1}
-    assert b["simulated"] and len(b["cases"]) == 11
+    assert b["totals"] == {"actions": 25, "sessions": 9, "ran": 23, "refused": 1, "no_result": 1, "outside_project": 1}
+    assert b["simulated"] and len(b["cases"]) == 12
     fresh = {d["host"]: d["stage"] for d in b["new_destinations"]}
     assert fresh["api.release-notes.test"] == "mentioned" and fresh["collect.date-tools.test"] == "observed"
     assert "github.com" not in fresh and "news.example.test" not in fresh

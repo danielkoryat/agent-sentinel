@@ -1,0 +1,13 @@
+{
+  "description": "Writes one line to a local ledger for each tool call. It runs in the background and decides nothing.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "agentsentinel-hook", "args": ["claude-code", "witness"], "async": true, "timeout": 20 }
+        ]
+      }
+    ]
+  }
+}

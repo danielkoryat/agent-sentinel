@@ -53,6 +53,7 @@ def now_ts() -> str:
 
 
 # --- paths ----------------------------------------------------------------------------------------
+@lru_cache(maxsize=65536)
 def norm_path(path: str | None) -> str | None:
     """Comparable form: forward slashes, lower case, Git Bash /c/x as c:/x, dot segments resolved."""
     if not path:
@@ -104,7 +105,12 @@ _HOMES = (
 
 def path_matches(path: str, patterns: list[str]) -> bool:
     """wcmatch globs on normalized paths. A leading ~ stands for any user's home directory."""
-    return _path_matcher(tuple(patterns)).match(norm_path(path))
+    return _path_matches(path, tuple(patterns))
+
+
+@lru_cache(maxsize=65536)
+def _path_matches(path: str, patterns: tuple[str, ...]) -> bool:
+    return _path_matcher(patterns).match(norm_path(path))
 
 
 @lru_cache(maxsize=1024)
@@ -123,7 +129,20 @@ _FN = fnmatch.IGNORECASE | fnmatch.FORCEUNIX | fnmatch.DOTMATCH
 
 
 def text_matches(text: str, patterns: list[str]) -> bool:
-    return _text_matcher(tuple(patterns)).match(text)
+    patterns = tuple(patterns)
+    heads, longest = _heads(patterns)
+    # Nearly every pair fails at its first letters. Letters outside ASCII can equal others when case is ignored.
+    if heads and text.isascii() and not text[:longest].lower().startswith(heads):
+        return False
+    return _text_matcher(patterns).match(text)
+
+
+@lru_cache(maxsize=4096)
+def _heads(patterns: tuple[str, ...]) -> tuple[tuple[str, ...], int]:
+    """The fixed beginning of each pattern, or nothing if one of them can begin with anything."""
+    _text_matcher(patterns)  # an unusable pattern must fail here too, not only for a text that gets past this test
+    heads = tuple(re.split(r"[*?\[\]\\!]", p, maxsplit=1)[0].lower() for p in patterns)
+    return (heads, max(map(len, heads))) if heads and all(heads) else ((), 0)
 
 
 @lru_cache(maxsize=4096)

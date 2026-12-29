@@ -10,7 +10,7 @@ never sees, such as Sysmon command lines. Pattern matching cannot recognise ever
 from __future__ import annotations
 
 import re
-from functools import cache
+from functools import cache, lru_cache
 from itertools import pairwise
 
 MASK = "[redacted]"
@@ -269,6 +269,16 @@ def redact(text: str | None) -> tuple[str | None, bool]:
     """Return (masked text, whether anything is masked in it)."""
     if not text:
         return text, False
+    return _redact_short(text) if len(text) <= 120 else _redact(text)
+
+
+@lru_cache(maxsize=65536)
+def _redact_short(text: str) -> tuple[str, bool]:
+    """Command lines repeat the same few words, and each word goes through some forty expressions."""
+    return _redact(text)
+
+
+def _redact(text: str) -> tuple[str, bool]:
     out = join_split_mask(text)
     for pattern in _WHOLE:
         out = pattern.sub(MASK, out)

@@ -10,7 +10,22 @@ import threading
 from functools import wraps
 from pathlib import Path
 
-from . import analyze, config, export, numbat, permissions, policy, telemetry
+from . import (
+    analyze,
+    config,
+    connect,
+    export,
+    exposure,
+    inventory,
+    live,
+    numbat,
+    permissions,
+    policy,
+    steps,
+    telemetry,
+    transcripts,
+    witness,
+)
 from .numbat import _days
 from .redact import clean
 from .store import Store
@@ -46,18 +61,41 @@ class Engine:
             value = str(Path(value).expanduser().resolve())
             if not Path(value).exists():
                 raise FileNotFoundError(value)
-        result = numbat.scan(self.store, self.settings, kind, value, full)
+        result = self._read(kind, value, full)
         with self.store.tx() as db:
             db.execute("INSERT OR IGNORE INTO sources(kind, value, added_at) VALUES (?,?,?)", (kind, value, now_ts()))
         self.refresh()
-        return _import_doc(result)
+        return result
+
+    def _read(self, kind: str, value: str, full: bool) -> dict:
+        """One source: the transcripts of an agent or of a folder, or the settings of all agents."""
+        if kind == "setup":
+            found = inventory.scan(self.store, self.settings)
+            return {
+                "adapter": "setup",
+                "status": "complete",
+                "new": found["items"],
+                "duplicate": 0,
+                "changed": 0,
+                "expired": 0,
+                "diagnostics": [],
+            }
+        result = _import_doc(numbat.scan(self.store, self.settings, kind, value, full))
+        second = transcripts.read(self.store, self.settings, kind, value, full)
+        # A file that only one of the two readers could read is a gap as well.
+        result["diagnostics"] += [
+            {"level": "error", "message": f"approvals and secrets not read: {f['path']}: {f['error']}"}
+            for f in second["failed"][:20]
+        ]
+        return result
 
     @locked
     def rescan(self, full: bool = False) -> list[dict]:
         """Scan again only what the user configured earlier from the command line."""
         results = [
-            _import_doc(numbat.scan(self.store, self.settings, s["kind"], s["value"], full))
-            for s in self.store.rows("SELECT kind, value FROM sources ORDER BY id")
+            self._read(s["kind"], s["value"], full)
+            # The settings last: they are looked for in the projects that the transcripts name.
+            for s in self.store.rows("SELECT kind, value FROM sources ORDER BY kind = 'setup', id")
         ]
         self.refresh()
         return results
@@ -76,15 +114,27 @@ class Engine:
 
     @locked
     def refresh(self) -> dict:
-        self.store.purge(fmt_ts(parse_ts(now_ts()) - _days(self.settings.retention_days)))
-        result = analyze.run(self.store, self.settings, policy.load(self.settings.policy_path))
+        oldest = fmt_ts(parse_ts(now_ts()) - _days(self.settings.retention_days))
+        self.store.purge(oldest)
+        witness.trim(self.settings, oldest)
+        loaded = policy.load(self.settings.policy_path)
+        live.write_filter(self.settings.home, loaded)
+        result = analyze.run(self.store, self.settings, loaded)
+        self._sync_steps()
         export.write(self)
         return result
+
+    def _sync_steps(self) -> None:
+        found = steps.current(
+            self.store, self.settings, analyze.list_cases(self.store), analyze.third_parties(self.store, self.settings)
+        )
+        steps.sync(self.store, found)
 
     @locked
     def purge(self, before: str | None) -> dict:
         counts = self.store.purge(before)
         if before is None:
+            witness.trim(self.settings, None)
             shutil.rmtree(self.settings.export_dir, ignore_errors=True)
             if self.settings.export_dir.exists():
                 raise RuntimeError(
@@ -97,7 +147,7 @@ class Engine:
     # --- reading --------------------------------------------------------------------------------------
     @locked
     def briefing(self, days: float = 1) -> dict:
-        return analyze.briefing(self.store, self.settings, days)
+        return {**analyze.briefing(self.store, self.settings, days), "steps": steps.listing(self.store)["open"]}
 
     @locked
     def overview(self, days: float = 30) -> dict:
@@ -115,6 +165,7 @@ class Engine:
     @locked
     def mark(self, case_id: str, disposition: str, note: str | None = None) -> dict:
         result = analyze.set_feedback(self.store, case_id, disposition, clean(note, 1000)[0])
+        self._sync_steps()
         export.write_review(self, case_id)
         return result
 
@@ -129,6 +180,7 @@ class Engine:
         status=None,
         verdict=None,
         party=None,
+        approver=None,
         limit=100,
         offset=0,
     ) -> dict:
@@ -146,6 +198,9 @@ class Engine:
         if verdict == "flagged":  # any rule matched
             where[-1] = "verdict IN ('deny', 'ask', 'conflict')"
             args.pop()
+        if approver:
+            where.append("json_extract(doc, '$.approval.by') = ? AND status IN ('completed', 'failed', 'started')")
+            args.append(approver)
         if party:
             where.append("id IN (SELECT action_id FROM contacts WHERE party = ?)")
             args.append(party)
@@ -194,9 +249,76 @@ class Engine:
                 records.append({**r, "link": link, "type": "network"})
         return sorted(prompts + acts + records, key=lambda x: (x["ts"] or "", x["type"] != "prompt"))
 
+    # --- what to do ------------------------------------------------------------------------------------
     @locked
-    def destinations(self) -> list[dict]:
-        return analyze.destinations(self.store, self.settings)
+    def steps(self) -> dict:
+        return {"simulated": self.settings.simulated, **steps.listing(self.store)}
+
+    @locked
+    def secrets(self) -> list[dict]:
+        return exposure.listing(self.store)
+
+    @locked
+    def check_secrets(self) -> dict:
+        """Compare the exposed secrets with the user's own files. Reads those files, so only on request."""
+        files = exposure.candidates(self.store, inventory.config_files(self.store))
+        result = exposure.check_files(self.store, self.settings, files)
+        self._sync_steps()
+        export.write_steps(self)
+        return {"files": result["files"], "unread": len(result["unread"]), "found": len(result["found"])}
+
+    @locked
+    def setup(self) -> dict:
+        return {
+            "simulated": self.settings.simulated,
+            **inventory.report(self.store),
+            "ledger": witness.compare(self.store, self.settings),
+            "preview": witness.preview(self.store),
+            "connected": {} if self.settings.simulated else connect.connected(self.settings),
+        }
+
+    @locked
+    def accept_setup(self, keys: list[str] | None = None) -> dict:
+        """The user has looked at what the agents can use. Later changes stand out against this."""
+        inventory.accept(self.store, keys)
+        self._sync_steps()
+        export.write_steps(self)
+        return self.setup()
+
+    @locked
+    def set_mark(self, key: str, state: str, note: str | None = None) -> None:
+        """A decision of the user about a secret, a finding in the setup, or a step."""
+        area = key.split(":")[0]
+        if state not in {
+            "secret": ("closed", "ignored", "open"),
+            "setup": ("accepted", "open"),
+            "step": ("later", "open"),
+        }.get(area, ()):
+            raise ValueError(f"{state!r} is not a decision about {area!r}")
+        known = {
+            "secret": lambda: {s["key"]: "" for s in exposure.listing(self.store)},
+            "setup": lambda: {f["key"]: f["seen"] for f in inventory.report(self.store)["findings"]},
+            "step": lambda: {
+                "step:" + s["key"]: s["severity"] for part in ("open", "later") for s in steps.listing(self.store)[part]
+            },
+        }[area]()
+        if key not in known:
+            raise analyze.NotFound(key)
+        with self.store.tx() as db:
+            if state == "open":
+                db.execute("DELETE FROM marks WHERE key = ?", (key,))
+            else:
+                db.execute(
+                    "INSERT OR REPLACE INTO marks VALUES (?,?,?,?,?)",
+                    (key, state, clean(note, 1000)[0], known[key], now_ts()),
+                )
+        self._sync_steps()
+        export.write_steps(self)
+
+    @locked
+    def preflight(self, tool: str, given: dict, project: str | None = None) -> dict:
+        """What the user's policy says about a call that has not run."""
+        return live.preflight(tool, given, project, self.settings.home)
 
     @locked
     def third_parties(self, days: float | None = None) -> dict:
@@ -207,6 +329,7 @@ class Engine:
     def decide(self, choices: dict[str, str | None], finish: bool = False) -> dict:
         """Approve third parties or mark them as not allowed. Nothing is blocked; this only changes the cases."""
         analyze.decide(self.store, self.settings, choices, finish)
+        self._sync_steps()
         export.write_decisions(self)
         return self.third_parties()
 

@@ -36,6 +36,7 @@ SCHEMA = "0.5.0"
 _URL = f"https://github.com/perplexityai/numbat/releases/download/v{VERSION}/numbat_{VERSION}_windows_amd64.zip"
 _ZIP_SHA256 = "a0880db223f78b0822dadad395c2e451cc7ed3bd32898ea5aaab243e7a092675"
 
+AGENTS = ("claude", "codex", "copilot", "cowork", "cursor", "gemini", "kimi", "muse", "openclaw", "opencode", "pi", "windsurf")  # fmt: skip
 WORKERS = 6  # Numbat processes at a time
 READER = 3  # increase when stored rows change, so that unchanged files are read again
 COMMAND_LIMIT, EXCERPT_LIMIT, PATH_LIMIT = 2000, 240, 1000
@@ -422,6 +423,10 @@ def event_row(record: dict, hashes: LineHashes) -> dict:
     if not isinstance(command, str) or not command.strip():
         command = None  # a malformed call. It stays visible as a call of its tool.
     dialect = "powershell" if tool == "PowerShell" else "bash"
+    if agent == "codex" and command and (launch := _LAUNCH.match(command)):
+        # Codex records a list of words, such as ["bash", "-lc", "git push --force"], and Numbat joins them with
+        # spaces. Read as one line, only `git` would be the script. Everything after the option is.
+        dialect, command = "powershell" if launch["power"] else "bash", command[launch.end() :]
     known = facts(command, dialect) if command else None
     if known and (script := script_contacts(parse(command, dialect).masked, [c["text"] for c in known["commands"]])):
         known["script"] = script
@@ -486,6 +491,11 @@ def event_row(record: dict, hashes: LineHashes) -> dict:
     }
 
 
+_LAUNCH = re.compile(
+    r"(?:\S*[\\/])?(?:(?P<power>(?:powershell|pwsh)(?:\.exe)?(?:\s+-(?!c)\w+(?:\s+(?:Bypass|RemoteSigned))?)*\s+-c(?:ommand)?)"
+    r"|(?:bash|sh|zsh)(?:\.exe)?\s+-l?c)\s+(?=\S)",
+    re.IGNORECASE,
+)
 # Claude Code stores its own messages as prompts of the user. They are no requests.
 _REMINDER = re.compile(
     r"<(system-reminder|task-notification|local-command-stdout|artifact-content-authored-by-others|agent-message[^>]{0,200})>.*?(?:</(?:system-reminder|task-notification|local-command-stdout"

@@ -1,103 +1,100 @@
 # AgentSentinel
 
-A local security analyst for AI coding agents on Windows. It reads the records an agent such as Claude
-Code already keeps, compares them with your policy and with optional system telemetry, and shows what
-happened, what it can prove and what it cannot see.
+**Find out what your coding agents really did, and what you should do about it.**
 
-Everything stays on your computer. AgentSentinel never runs, blocks or repairs anything an agent does.
+Coding agents such as Claude Code run thousands of commands. Tools that ask or block *before* a command exist in large
+numbers. AgentSentinel looks *afterwards*: did a prohibited action run, who approved it, which keys were exposed, and is
+the record complete? It gives you a short list of things to do, and each one closes by itself when the problem is gone.
 
-**Status: early version.** Developed and tested on simulated sessions only. See
-[what is not covered](docs/security.md#what-it-cannot-see).
+Everything stays on your computer. AgentSentinel runs, blocks and repairs nothing.
 
-## Try it with simulated data
+![The first screen with simulated data: what to do first, who approved the actions, and a table of projects and kinds of harm](docs/overview.png)
 
-You need Windows, [uv](https://docs.astral.sh/uv/) and this folder.
+## Start
 
-```powershell
-uv sync --all-extras
-uv run agentsentinel setup-numbat   # once: downloads Numbat 0.3.0 and checks its SHA-256
-uv run agentsentinel demo           # opens the web UI on invented sessions
-```
-
-The demo uses its own data directory, `data/demo`. Every view says that the data is simulated.
-
-![The first screen with the simulated data: cases by severity, and a map from project to finding to outcome](docs/overview.png)
-
-## Use it on your own sessions
+You need Windows and [uv](https://docs.astral.sh/uv/).
 
 ```powershell
-uv run agentsentinel scan --claude  # reads your Claude Code transcripts
-uv run agentsentinel serve          # opens the web UI
+uv tool install git+https://github.com/danielkoryat/agent-sentinel
+agentsentinel demo      # invented sessions, in a folder of their own
+agentsentinel start     # your own sessions
 ```
 
-`scan` reads only the sources you name. Later scans, and the **Scan again** button, repeat those sources.
+`start` downloads [Numbat](https://github.com/perplexityai/numbat), the open-source program that reads the transcripts,
+checks its SHA-256, reads the records and settings of your agents, and opens the web UI. It asks before each step.
+Several gigabytes of transcripts take a few minutes the first time.
 
-The first scan of several gigabytes takes minutes and uses up to six Numbat processes. Later scans with
-`--claude` read only sessions whose files changed; `scan --full` reads all of them again.
-Data goes to `%LOCALAPPDATA%\AgentSentinel` and is deleted after 30 days.
-
-Optional, each from a file that you export yourself:
+## Let your agent use it
 
 ```powershell
-uv run agentsentinel import-permissions $HOME\.claude\settings.json
-uv run agentsentinel import-sysmon sysmon.xml
-uv run agentsentinel import-network records.ndjson
+agentsentinel connect claude     # or: codex, cursor, gemini, copilot, --all
+agentsentinel disconnect claude  # takes everything out again
 ```
+
+`connect` shows each file before it writes, and keeps a backup of a settings file that it changes. The agent gets:
+
+- **Tools** to answer "what did you change yesterday?", "which keys were exposed?" or "what should I fix first?" from evidence
+- **A check** of a command against your policy *before* the agent runs it
+- **A skill** that tells it when to use them and how to report
+
+Claude Code also gets a hook that writes a second record of its tool calls, without the commands. With `--ask`, the hook
+makes Claude Code ask you before an action of high severity.
+
+An agent can read everything and decide nothing. It cannot close a case, approve a service or change the policy.
 
 ## What it answers
 
 | Question | Where |
 |---|---|
-| What did my agents do, and what should I look at first? | Briefing |
-| Did a prohibited action run, or was it only requested or refused? | Cases, with the evidence for each claim |
-| Which outside services did my agents deal with, and did they send anything there? | Third parties |
-| What would a stricter policy have flagged? | Policy, **Preview the effect** |
-| Which permissions are broad or unused? | Policy, Agent permissions |
-| What could not be seen? | Coverage, and at the end of every briefing |
+| What should I do first? | **Overview**, `agentsentinel next` |
+| Did a prohibited action run, or was it only requested or refused? What now? | **Cases**, with evidence for each claim and steps to recover |
+| Who approved it: I, a saved rule, the classifier, or nobody? | **Overview**, and in each case |
+| Which keys appeared in a session, and are they still in my files? | **Secrets** |
+| What are my agents set up to use, and what changed since I last looked? | **Setup** |
+| Is the record complete? | **Setup**, Ledger |
+| Which outside services did my agents deal with, and did they send anything there? | **Third parties** |
+| What would a stricter policy have flagged? | **Policy**, Preview the effect |
+| What could not be seen? | **Coverage** |
 
-A case keeps three things apart: **severity** (how bad it would be), **confidence** (how well the
-evidence supports it) and **coverage** (what was not visible). Each claim is marked *observed*,
-*inferred* or *unknown*, and the first two cite the source line.
+A case keeps three things apart: **severity** (how bad it would be), **confidence** (how well the evidence supports it)
+and **coverage** (what was not visible). Each claim is *observed*, *inferred* or *unknown*.
 
-## Third parties
+## Command line
 
-The **Third parties** screen lists every outside service that an agent named, called or used through MCP, a
-script or a browser. A built-in list recognises well-known companies; nothing is looked up online.
-
-| Group | A case opens when |
+| Command | |
 |---|---|
-| Approved | One command names a secret file and sends to the service. Nothing else |
-| Known, not approved | Information was sent |
-| Unknown | Information was sent, or code was downloaded |
-| Suspicious: a bare address, a paste or request-collecting site, a tunnel, a name that imitates another | The agent asked for any contact. Its severity follows the action |
-| Not allowed, by your choice | The agent asked for any contact. Nothing is blocked |
+| `start`, `serve`, `demo` | Open the web UI |
+| `scan` | Read new records. `--full` reads everything again |
+| `next`, `briefing`, `cases`, `case ID` | What to do, what happened, and why |
+| `actions TEXT` | Search what agents did. `--allowed-by mode` shows what nobody approved |
+| `check --command "..."` | Would my policy allow this? |
+| `secrets`, `setup`, `third-parties` | Exposed keys, agent settings, services |
+| `connect`, `disconnect` | Agent integration |
 
-On the first visit you go through one list and approve what you use on purpose. Until you finish it, well-known
-services open no cases. You can change a decision at any time, on the screen or with
-`agentsentinel decide github --as approved`. See [how it decides](docs/data-model.md#third-parties).
+Add `--json` for output that programs and agents can read. Optional sources, each from a file that you export yourself:
+`import-permissions`, `import-sysmon`, `import-network`.
 
-## For AI agents
+Data goes to `%LOCALAPPDATA%\AgentSentinel` and is deleted after 30 days.
 
-After every change, AgentSentinel writes a copy of the results for agents to `agent-export` in the data
-directory. `agent-export/README.md` explains the format. Text copied from logs is always under an
-`untrusted` key, because a log can contain instructions aimed at the agent that reads it.
+## Status
 
-A read-only MCP server gives the same data. It cannot scan, change the policy, approve a service or close a case:
-
-```powershell
-claude mcp add agentsentinel -- uv --directory C:\path\to\agent-sentinel run agentsentinel mcp
-```
+Early version. Sessions are tested with Claude Code on Windows. Read [what it cannot see](docs/security.md#what-it-cannot-see)
+before you rely on it.
 
 ## Documentation
 
-- [Policy](docs/policy.md): rules, layers, and different policies for one person and an organization
+- [Architecture](docs/architecture.md): how it is built, and the price of each decision
+- [Research](docs/research.md): what exists already, what was added or removed because of it, and measurements
 - [Security and coverage](docs/security.md): trust boundary, stored data, blind spots
-- [Data model](docs/data-model.md): statuses, link levels, import format for network records
+- [Policy](docs/policy.md): rules, layers, and different policies for one person and an organization
+- [Data model](docs/data-model.md): statuses, link levels, how third parties are judged, import format for network records
 - [Comparison](docs/comparison.md): what this adds to Numbat on its own
 
 ## Development
 
 ```powershell
+uv sync
+uv run agentsentinel demo
 uv run pytest
 uv run ruff check
 uv run python scripts/record_fixture.py   # after changing the demo or the Numbat version

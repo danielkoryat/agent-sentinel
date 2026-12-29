@@ -19,12 +19,13 @@ resolution-markers = [
 
 [[package]]
 name = "agentsentinel"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "defusedxml" },
     { name = "detect-secrets" },
     { name = "fastapi" },
+    { name = "mcp" },
     { name = "platformdirs" },
     { name = "pydantic" },
     { name = "tree-sitter" },
@@ -34,11 +35,6 @@ dependencies = [
     { name = "uvicorn" },
     { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
     { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5'" },
-]
-
-[package.optional-dependencies]
-mcp = [
-    { name = "mcp" },
 ]
 
 [package.dev-dependencies]
@@ -56,7 +52,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7" },
     { name = "detect-secrets", specifier = ">=1.5" },
     { name = "fastapi", specifier = ">=0.115" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2,<3" },
+    { name = "mcp", specifier = ">=2,<3" },
     { name = "platformdirs", specifier = ">=4" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "tree-sitter", specifier = ">=0.23" },
@@ -66,7 +62,6 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "wcmatch", specifier = ">=13" },
 ]
-provides-extras = ["mcp"]
 
 [package.metadata.requires-dev]
 dev = [

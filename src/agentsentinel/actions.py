@@ -58,10 +58,37 @@ def build(store: Store, policy: Policy) -> tuple[list[dict], dict]:
             if e["call_id"]:
                 request_calls.add((e["agent"], e["call_id"]))
     owners = mcp_owners({(e["mcp_server"], e["mcp_tool"]) for e in events if e["mcp_server"]})
-    actions = [_action(key, group, results, projects, policy, owners) for key, group in groups.items()]
+    approvals = {r["call_id"]: r for r in store.rows("SELECT * FROM approvals")}
+    actions = [_action(key, group, results, projects, policy, owners, approvals) for key, group in groups.items()]
     actions.sort(key=lambda a: (a["ts"] or "", a["id"]))
     orphans = [e["key"] for call, found in results.items() if call not in request_calls for e in found]
     return actions, {"orphan_results": orphans, "session_projects": projects}
+
+
+def policy_facts(
+    kind: str, tool: str | None, project: str | None, parsed: dict, file: str | None, hosts: list, server: str | None
+) -> dict:
+    """One call in the form that a policy judges. Used for past calls and for live ones."""
+    paths = dict.fromkeys([file] if file else [p for c in parsed["commands"] for p in c["paths"]])
+    return {
+        "kind": kind,
+        "tool": tool,
+        "project": project,
+        "commands": [
+            {**c, "paths": [(p, outside_project(p, project)) for p in c["paths"]]} for c in parsed["commands"]
+        ],
+        "paths": [(p, outside_project(p, project)) for p in paths],
+        "hosts": hosts,
+        "mcp_server": server,
+    }
+
+
+def _approval(request: dict, approvals: dict) -> dict:
+    """Who let the call run, or stopped it. Only Claude Code records that."""
+    found = approvals.get(request["call_id"]) if request["agent"] == "claude-code" else None
+    if not found:
+        return {"by": "unknown", "detail": None}
+    return {"by": found["approver"], "detail": found["detail"]}
 
 
 def _is_sensitive(decision) -> bool:
@@ -69,7 +96,9 @@ def _is_sensitive(decision) -> bool:
     return any(r.rule.effect != "allow" and "sensitive_read" in r.rule.tags for r in found)
 
 
-def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy: Policy, owners: dict) -> dict:
+def _action(
+    key: tuple, group: list[dict], results: dict, projects: dict, policy: Policy, owners: dict, approvals: dict
+) -> dict:
     first = group[0]
     found = results.get((first["agent"], first["call_id"]), []) if first["call_id"] else []
     # Later results supersede earlier ones: a background command can report more than once. A refusal
@@ -109,17 +138,9 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
         hosts = [{"host": h, "stage": "requested"} for h in visited]
     if first["file_path"]:
         paths = [(first["file_path"], outside_project(first["file_path"], project))]
-    facts = {
-        "kind": kind,
-        "tool": first["tool"],
-        "project": project,
-        "commands": [
-            {**c, "paths": [(p, outside_project(p, project)) for p in c["paths"]]} for c in parsed["commands"]
-        ],
-        "paths": paths,
-        "hosts": [h["host"] for h in hosts],
-        "mcp_server": first["mcp_server"],
-    }
+    facts = policy_facts(
+        kind, first["tool"], project, parsed, first["file_path"], [h["host"] for h in hosts], first["mcp_server"]
+    )
     decision = policy.decide(facts)
     sensitive = _is_sensitive(decision)
 
@@ -154,6 +175,7 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
         "status": status,
         "status_basis": final["outcome_basis"] if final else "no result is recorded for this request",
         "conflicting_results": contradiction,
+        "approval": _approval(first, approvals),
         "sensitive_read": sensitive and kind in ("file_read", "command"),
         "path_from_command_text": bool(command and paths),
         "policy": decision.doc(),

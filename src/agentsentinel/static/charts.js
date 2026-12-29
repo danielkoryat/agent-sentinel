@@ -64,13 +64,27 @@ export function columns(points, { label, marks = new Map() }) {
   });
 }
 
-export function bars(items) {
-  const max = Math.max(...items.map((i) => i.value), 1);
-  return h("ul", { class: "plain bars" }, items.map((i) => {
-    const inner = [i.icon && icon(i.icon), h("span", { class: "name", title: i.title || null, dir: "auto" }, i.name), h("span", { class: "value" }, num(i.value)),
-      h("span", { class: "track" }, h("span", { class: "fill", css: { width: `${Math.max(0.6, (100 * i.value) / max)}%` } })), i.note && h("span", { class: "note" }, i.note)];
-    return h("li", {}, i.href ? h("a", { href: i.href }, inner) : h("div", {}, inner));
-  }));
+// --- risk map ---------------------------------------------------------------------------------------
+// A table: one row per project, one column per kind of harm. An empty cell is empty. On a phone each row turns into
+// the list of its filled cells.
+export function matrix(rows, columnsOf, { label, corner }) {
+  return h("table", { class: "matrix", "aria-label": label },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, corner), columnsOf.map((c) => h("th", { scope: "col" }, h("span", { class: "name" }, c.name), h("span", { class: "note" }, c.note))))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, h("th", { scope: "row", title: r.title || null, dir: "auto" }, r.name),
+      columnsOf.map((c) => {
+        const cell = r.cells[c.id];
+        return h("td", { class: cell ? null : "none" }, cell ? h("a", { class: "cell " + cell.severity, href: cell.href, "aria-label": `${r.name}, ${c.name}: ${cell.label}`, title: cell.label },
+          mark(cell.severity), h("b", {}, num(cell.value)), h("span", { class: "of" }, c.name)) : h("span", { class: "sr" }, "nothing"));
+      })))));
+}
+
+// Parts of a whole on one line, with a legend that carries the names and numbers.
+export function share(parts, { label }) {
+  const total = parts.reduce((n, p) => n + p.value, 0) || 1;
+  return h("div", { class: "share", role: "group", "aria-label": label },
+    h("div", { class: "split" }, parts.map((p) => h("span", { class: "part " + p.tone, css: { "flex-grow": p.value / total } }))),
+    h("ul", { class: "plain" }, parts.map((p) => h("li", {}, h("a", { href: p.href }, h("span", { class: "key " + p.tone }), h("span", {}, p.name), h("b", {}, num(p.value)),
+      h("span", { class: "pc" }, p.value / total < 0.01 ? "under 1%" : `${Math.round((100 * p.value) / total)}%`))))));
 }
 
 // --- flow -----------------------------------------------------------------------------------------

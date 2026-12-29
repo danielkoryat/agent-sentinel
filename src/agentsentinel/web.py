@@ -47,6 +47,16 @@ class Decisions(BaseModel):
     finish: bool = False
 
 
+class Mark(BaseModel):
+    key: str = Field(max_length=300)
+    state: Literal["closed", "ignored", "accepted", "later", "open"]
+    note: str | None = Field(None, max_length=1000)
+
+
+class Reviewed(BaseModel):
+    keys: list[str] | None = Field(None, max_length=5000)
+
+
 class PolicyText(BaseModel):
     text: str = Field(max_length=256_000)
 
@@ -123,6 +133,7 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
         status: str | None = None,
         verdict: str | None = None,
         party: Annotated[str | None, Query(max_length=300)] = None,
+        approver: Annotated[str | None, Query(max_length=20)] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0, le=10**9)] = 0,
     ):
@@ -134,6 +145,7 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
             status=status,
             verdict=verdict,
             party=party,
+            approver=approver,
             limit=limit,
             offset=offset,
         )
@@ -146,9 +158,34 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
     def timeline(session_id: str):
         return engine.timeline(session_id)
 
-    @api.get("/destinations")
-    def destinations():
-        return engine.destinations()
+    @api.get("/steps")
+    def steps():
+        return engine.steps()
+
+    @api.get("/secrets")
+    def secrets_found():
+        return engine.secrets()
+
+    @api.post("/secrets/check")
+    def check_secrets():
+        return engine.check_secrets()
+
+    @api.get("/setup")
+    def setup():
+        return engine.setup()
+
+    @api.post("/setup/scan")
+    def scan_setup():
+        return engine.scan("setup", "all")
+
+    @api.post("/setup/reviewed")
+    def reviewed(body: Reviewed):
+        return engine.accept_setup(body.keys)
+
+    @api.post("/marks")
+    def mark(body: Mark):
+        engine.set_mark(body.key, body.state, body.note)
+        return {"saved": True}
 
     @api.get("/third-parties")
     def third_parties(days: Annotated[float | None, Query(gt=0, le=365)] = None):

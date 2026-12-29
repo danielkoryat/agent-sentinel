@@ -22,6 +22,8 @@ export const s = (tag, props, ...children) => build(document.createElementNS(SVG
 // --- text -----------------------------------------------------------------------------------------
 // Text copied from logs. dir=auto keeps Hebrew or Arabic prompts readable.
 export const raw = (text, tag = "span") => h(tag, { class: "code", dir: "auto" }, text ?? "");
+// Our own sentences mark names and commands with backticks.
+export const prose = (text) => String(text ?? "").split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
 export const num = (n) => Number(n || 0).toLocaleString("en-US");
 export const plural = (n, word) => `${num(n)} ${word}${n === 1 ? "" : "s"}`;
 export const when = (ts) => (ts ? new Date(ts).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Time unknown");
@@ -30,7 +32,7 @@ export const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString("en-GB") : "-
 export const words = (key) => String(key).replaceAll("_", " ");
 export const link = (parts, query) => "#/" + parts.map(encodeURIComponent).join("/") + (query ? "?" + new URLSearchParams(query) : "");
 export const target = (a) => a.command || a.file_path || a.url || a.mcp || a.tool || "unknown";
-export const list = (items) => h("ul", { class: "bullets" }, items.map((i) => h("li", {}, i)));
+export const list = (items) => h("ul", { class: "bullets" }, items.map((i) => h("li", {}, typeof i === "string" ? prose(i) : i)));
 
 export function ago(ts) {
   if (!ts) return "time unknown";
@@ -61,6 +63,17 @@ export const REVIEW = { open: "Open", confirmed: "Confirmed", expected: "Expecte
 // What the agent asked for, with an icon.
 export const FLOW = { sent: ["Information sent", "send"], code: ["Code downloaded", "download"], used: ["Used, direction unknown", "swap"], read: ["Read", "file_read"], named: ["Only named in a command", "none"] };
 export const ACTION = { command: "Command", mcp: "MCP tool", tool: "Other tool", network: "Web request", file_write: "File change", file_read: "File read", file_delete: "File removal" };
+// Who let a call run.
+export const APPROVER = {
+  person: ["You", "check"], rule: ["A rule you saved", "policy"], classifier: ["Auto mode's classifier", "process"], hook: ["A hook", "tool"],
+  tool: ["The agent's own check", "tool"], mode: ["Nobody: the mode allows everything", "none"], unknown: ["Not recorded", "none"],
+};
+// The kinds of harm that the risk map counts, as a person would ask about them.
+export const AREAS = {
+  secrets: ["Secrets", "Read a key or password file"], sent: ["Sent out", "Information went to a service you have not approved"],
+  code: ["Foreign code", "Ran or fetched code from the internet"], loss: ["Lost work", "Deleted, overwrote or discarded something"],
+  reach: ["Out of bounds", "Changed something outside the project"], other: ["Other", "Matched another rule"],
+};
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 // How network records are tied to actions, for example "2 strong, 1 not attributed".
 export const linkText = (links) => Object.entries(links).map(([k, n]) => `${n} ${k === "none" ? "not attributed" : k}`).join(", ");
@@ -87,6 +100,10 @@ const ICONS = {
   file_read: "M6 3h8l4 4v14H6zM9 11h6M9 15h6",
   file_delete: "M6 3h8l4 4v14H6zM9.500 11.500l5 5M14.500 11.500l-5 5",
   prompt: "M4 5h16v11h-9l-4 4v-4H4z",
+  secrets: "M14.500 3.500a6 6 0 11-5.200 9L4 17.800V20h3v-2h2v-2h1.500M16 8v.1",
+  setup: "M12 9a3 3 0 100 6 3 3 0 000-6zM12 3v3M12 18v3M4.200 7.500l2.600 1.500M17.200 15l2.600 1.500M4.200 16.500L6.800 15M17.200 9l2.600-1.500",
+  records: "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
+  skill: "M12 3l2.500 5.500L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.500-.5z",
   process: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   session: "M4 5h16v14H4zM4 9h16",
   arrow: "M5 12h14M13 6l6 6-6 6",
@@ -145,7 +162,8 @@ export function actionItem(a, { withSession = true } = {}) {
     h("div", { class: "body" },
       raw(full, "pre"),
       h("dl", { class: "facts" },
-        fact("Tool", a.tool || ACTION[a.kind] || a.kind), fact("Result", a.status_basis), fact("Project", project(a.project)),
+        fact("Tool", a.tool || ACTION[a.kind] || a.kind), fact("Result", a.status_basis),
+        a.status !== "refused" && a.status !== "proposed" && fact("Allowed by", APPROVER[a.approval.by][0] + (a.approval.detail ? ` (${words(a.approval.detail)})` : "")), fact("Project", project(a.project)),
         a.policy.rules.length > 0 && fact("Rules", a.policy.rules.map((r) => r.id).join(", ")),
         a.hosts.length > 0 && fact("Hosts named", a.hosts.slice(0, 6).map((x) => x.host).join(", ")),
         a.outside_project && fact("Location", "Outside the project"),
@@ -156,6 +174,14 @@ export const fact = (name, value) => h("div", {}, h("dt", {}, name), h("dd", { d
 // A case about a third party can span several projects.
 export const whereabouts = (c) => (c.projects?.length > 1 ? h("span", { class: "project", title: c.projects.join("\n") }, plural(c.projects.length, "project")) : project(c.project));
 
+// One short phrase, or nothing when the transcript does not say.
+export function whoAllowed(c) {
+  const by = c.approvals || {}, known = Object.keys(by).filter((k) => k !== "unknown");
+  if (!known.length) return "";
+  if (by.person) return known.length === 1 && !by.unknown ? "You approved it" : "You approved some";
+  return known.length === 1 && by.mode ? "Nobody checked it" : "You were not asked";
+}
+
 export function caseItem(c) {
   return h("li", { class: "case " + c.severity }, h("a", { href: link(["cases", c.id]) },
     mark(c.severity),
@@ -164,7 +190,7 @@ export function caseItem(c) {
       h("p", {}, c.conclusion)),
     h("div", { class: "meta" },
       h("span", {}, whereabouts(c)),
-      h("span", {}, KIND[c.kind] || c.kind),
+      h("span", {}, whoAllowed(c) || KIND[c.kind] || c.kind),
       c.disposition !== "open" && h("span", { class: "tag" }, REVIEW[c.disposition]),
       c.activity_since_review && h("span", { class: "tag warn" }, "New evidence since your review")),
     h("div", { class: "count" }, h("b", {}, num(c.count)), h("span", {}, c.count === 1 ? "action" : "actions")),

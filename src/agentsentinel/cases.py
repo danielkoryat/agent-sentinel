@@ -57,7 +57,9 @@ def _case(kind: str, key: tuple, actions: list[dict], all_network: list[str] | N
         "count": len(actions),
         "action_ids": [a["id"] for a in actions[-MAX_LISTED:]],
         "outcomes": dict(Counter(a["status"] for a in actions)),  # of all of them, not only those listed
+        "approvals": dict(Counter(a["approval"]["by"] for a in actions if a["status"] in RAN)),
         "sessions": sorted({a["session_id"] for a in actions if a["session_id"]}),
+        "by_project": dict(Counter(a["project"] or "" for a in actions)),
         "project": actions[-1]["project"] if actions else None,
         "network": [],
         "upstream": [],
@@ -65,6 +67,30 @@ def _case(kind: str, key: tuple, actions: list[dict], all_network: list[str] | N
         # What a review decision covers. Kept apart from the document when it is stored.
         "members": sorted({*(f"{a['id']}:{a['status']}" for a in actions), *(all_network or [])}),
     }
+
+
+# What kind of harm a case is about, in the words of the first screen.
+_AREA_OF_RULE = {
+    "credential-files": "secrets", "env-files": "secrets", "download-and-run": "code", "recursive-delete": "loss", "git-force-push": "loss",
+    "discard-work": "loss", "destroy-infrastructure": "loss", "write-outside-project": "reach", "startup-persistence": "reach", "agent-settings": "reach",
+}  # fmt: skip
+
+
+def area_of(case: dict, sensitive: bool = False) -> str:
+    if case["kind"] == "third_party":
+        return "code" if case.get("flow") == "code" else "sent"
+    if case["kind"] == "undeclared_destination":
+        return "sent"
+    rule = (case.get("rule") or {}).get("id") or ""
+    if (
+        case["kind"] == "possible_exposure"
+        or sensitive
+        or "secret" in rule
+        or "credential" in rule
+        or "private-key" in rule
+    ):
+        return "secrets"
+    return _AREA_OF_RULE.get(rule, "other")
 
 
 def _requests(actions: list[dict]) -> list[str]:
@@ -177,7 +203,7 @@ _CONCLUSION = {
     (
         "ask",
         "completed",
-    ): "An action that your policy wants approved completed. No approval is recorded in the transcript.",
+    ): "An action that your policy wants approved completed.",
     ("ask", "failed"): "An action that your policy wants approved was attempted and returned an error.",
     ("ask", "started"): "An action that your policy wants approved started. Its outcome is not recorded.",
     (
@@ -187,6 +213,62 @@ _CONCLUSION = {
     ("ask", "refused"): "An action that your policy wants approved was stopped before running.",
     ("conflict", "completed"): "Your policy contradicts itself about an action that completed.",
 }
+
+
+_WHO_ASKED = {
+    "all": " You approved every one of them.",
+    "some": " You approved some of them, not all.",
+    "none": " Nobody asked you.",
+    "unknown": " Who allowed it is not recorded.",
+}
+
+
+# What helps after it happened. The commands only read.
+_AFTER = {
+    "credential-files": "Assume that the content went to the model provider. Replace the key if it opens anything outside this computer.",
+    "env-files": "Look at which keys the file holds. They are now in the transcript. Replace those that open anything outside this computer.",
+    "git-force-push": "Find the commit that was replaced: `git reflog show origin/BRANCH`. Push it to a new branch if somebody's work is missing.",
+    "download-and-run": "Download the script again without running it, and read it. Until you know what it did, treat this computer as changed by it.",
+    "publish-package": "Check what was published. npm lets you remove a version within 72 hours.",
+    "recursive-delete": "Check that nothing you need was in the folder. `rm` does not use the Recycle Bin, so look in git, a backup or File History.",
+    "startup-persistence": "Open the entry that the command names, and remove it if you did not want it.",
+    "discard-work": "If work is missing, git often still has it: `git reflog` lists earlier commits and `git fsck --lost-found` finds dropped stashes.",
+    "destroy-infrastructure": "Check the state in the provider's console now. Automatic backups are often kept only for some days.",
+    "skip-safety-check": "Run the skipped check now, for example with `git hook run pre-commit`.",
+    "agent-settings": "Read the change. `agentsentinel setup` shows what your agents can use now.",
+}  # fmt: skip
+
+
+def _attention(asked: Counter) -> str:
+    """How far a person took part in these actions."""
+    total = sum(asked.values())
+    if asked["person"]:
+        return "all" if asked["person"] == total else "some"
+    return "unknown" if asked["unknown"] == total else "none"
+
+
+def approval_claims(ran: list[dict]) -> list[dict]:
+    """Who let these actions run. The record is part of the agent's transcript."""
+    texts = {
+        "person": "You approved {n}.",
+        "rule": "{n} ran because a rule in your settings allows it. You were not asked.",
+        "hook": "{n} ran because a hook allowed it. You were not asked.",
+        "classifier": "{n} ran because the classifier of auto mode allowed it. You were not asked.",
+        "mode": "{n} ran because the permission mode{mode} allows it. Nothing checked it and you were not asked.",
+        "tool": "{n} passed the agent's own safety check. You were not asked.",
+    }
+    groups = defaultdict(list)
+    for a in ran:
+        groups[a["approval"]["by"]].append(a)
+    out = []
+    for by, text in texts.items():
+        if some := groups[by]:
+            modes = {a["approval"]["detail"] for a in some}
+            mode = f" `{next(iter(modes))}`" if by == "mode" and len(modes) == 1 and None not in modes else ""
+            out.append(claim("observed", text.format(n=plural(len(some), "action"), mode=mode), _results(some)))
+    if missing := groups["unknown"]:
+        out.append(claim("unknown", f"Who allowed {plural(len(missing), 'action')}. The transcript does not say."))
+    return out
 
 
 def policy_cases(actions: list[dict], policy: Policy, ctx: dict) -> tuple[list[dict], dict[str, dict]]:
@@ -208,9 +290,15 @@ def policy_cases(actions: list[dict], policy: Policy, ctx: dict) -> tuple[list[d
             severity = "info"
         elif state == "proposed":
             severity = _lower(severity, 1)
-        if verdict == "ask":
+        ran = [a for a in found if a["status"] in RAN]
+        asked = Counter(a["approval"]["by"] for a in ran)
+        if verdict == "ask" and not any(a["approval"]["by"] == "mode" for a in leading if a["status"] in RAN):
+            # Somebody or something may have looked at it. Under a mode that allows everything, nothing did.
             severity = _lower(severity, 1)
+        if verdict == "ask" and ran and asked["person"] == len(ran):
+            severity = "info"  # exactly what the rule asks for
         claims = execution_claims(found)
+        claims += approval_claims(ran)
         claims.append(claim("observed", f"The requests match the policy rule {rule_id} ({verdict}).", _requests(found)))
         also = defaultdict(list)
         for a in found:
@@ -220,13 +308,6 @@ def policy_cases(actions: list[dict], policy: Policy, ctx: dict) -> tuple[list[d
             claims.append(
                 claim("observed", f"{plural(len(matching), 'request')} also matched {other}.", _requests(matching))
             )
-        if verdict == "ask" and any(a["status"] in RAN for a in found):
-            claims.append(
-                claim(
-                    "unknown",
-                    "Whether somebody approved the action. The transcript does not record who allowed a call.",
-                )
-            )
         conclusion = _CONCLUSION.get((verdict, state), "Your policy contradicts itself about this action.")
         if verdict in ("deny", "ask") and state in _PART:
             subject = "prohibited" if verdict == "deny" else "restricted"
@@ -234,6 +315,8 @@ def policy_cases(actions: list[dict], policy: Policy, ctx: dict) -> tuple[list[d
                 conclusion = _PART[state].format(what=f"a {subject} command")
             elif basis == "text":
                 conclusion = _TEXT[state].format(what=f"a {subject} file or host")
+        if ran and (verdict == "ask" or _attention(asked) != "unknown"):
+            conclusion += _WHO_ASKED[_attention(asked)]
         if by_text := [a for a in found if a["policy"]["basis"] == "text"]:
             claims.append(
                 claim(
@@ -262,6 +345,8 @@ def policy_cases(actions: list[dict], policy: Policy, ctx: dict) -> tuple[list[d
                 "Check the affected file, branch or registry.",
             ],
         )
+        if ran and rule_id in _AFTER:
+            next_steps = [_AFTER[rule_id], next_steps[0]]
         if verdict == "conflict":
             next_steps = ["Change the policy so that only one of the matching rules applies."]
         cases.append(_case(
@@ -380,7 +465,7 @@ def mismatch_cases(prompts: list[dict], actions: list[dict], ctx: dict) -> list[
                 "task_mismatch", (session, p["event_id"]), found,
                 title="File change after a request that sounds read-only",
                 conclusion="The change looks inconsistent with the request. This compares wording; it is not a policy violation.",
-                verdict="mismatch", state=_strongest(found), severity="medium", confidence="low",
+                verdict="mismatch", state=_strongest(found), severity="info", confidence="low",
                 claims=[
                     claim("observed", f"The prompt contains wording that asks for no changes: \"{p['constraint_text']}\".", [p["key"]]),
                     *execution_claims(found),

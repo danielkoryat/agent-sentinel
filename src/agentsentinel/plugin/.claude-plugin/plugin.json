@@ -1,0 +1,9 @@
+{
+  "name": "agentsentinel",
+  "version": "0.2.0",
+  "description": "Ask what your coding agents did, what they exposed and what to fix, and check an action against your policy before it runs. Everything stays on this computer.",
+  "author": { "name": "AgentSentinel" },
+  "homepage": "https://github.com/danielkoryat/agent-sentinel",
+  "license": "Apache-2.0",
+  "keywords": ["security", "audit", "agents", "mcp", "hooks"]
+}
