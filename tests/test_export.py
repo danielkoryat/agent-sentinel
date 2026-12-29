@@ -97,5 +97,5 @@ def test_mcp_server_is_read_only(engine):
             return tools, json.loads(answer.content[0].text)
 
     tools, answer = anyio.run(talk)
-    assert tools == {"briefing", "list_cases", "get_case", "search_actions", "list_destinations"}
+    assert tools == {"briefing", "list_cases", "get_case", "search_actions", "list_destinations", "list_third_parties"}
     assert answer["total"] == 2 and "git push" in answer["items"][0]["untrusted"]["command"]

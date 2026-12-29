@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, analyze, config, demo, numbat, policy
+from . import __version__, analyze, config, demo, numbat, policy, services
 from .engine import Engine
 from .textutil import fmt_ts, now_ts, parse_ts
 
@@ -134,6 +134,47 @@ def briefing(days: float = 1, as_json: AsJson = False) -> None:
     _say("\nWhat could not be seen", "bold")
     for gap in b["coverage"]["gaps"]:
         _say(f"  {gap}", "yellow")
+
+
+GROUPS = ["suspicious", "rejected", "unfamiliar", "known", "approved"]
+FLOW = {"sent": "sent to", "code": "code from", "used": "used", "read": "read only", "named": "only named"}
+
+
+@app.command("third-parties")
+def third_parties(group: str | None = None, as_json: AsJson = False) -> None:
+    """Services and MCP servers that agents dealt with. Groups: suspicious, rejected, unfamiliar, known, approved."""
+    if group and group not in GROUPS:
+        raise typer.BadParameter(f"group must be one of {', '.join(GROUPS)}")
+    found = _engine().third_parties()
+    if as_json:
+        return _print_json(found)
+    for name in [group] if group else GROUPS:
+        items = [x for x in found["items"] if x["group"] == name]
+        if items:
+            _say(f"\n{name} ({len(items)})", "bold")
+        for x in items:
+            waiting = "  waiting for your decision" if x["waiting"] else ""
+            _say(
+                f"  {x['key']:<34} {FLOW[x['flow']]:<11} {x['actions']:>5} actions, {len(x['projects'])} projects{waiting}"
+            )
+
+
+@app.command()
+def decide(
+    party: Annotated[list[str] | None, typer.Argument(help="Keys that `third-parties` prints.")] = None,
+    as_: Annotated[str, typer.Option("--as", help="approved, rejected or undecided")] = "approved",
+    finish: Annotated[bool, typer.Option("--finish", help="End the first review: open cases for the others.")] = False,
+) -> None:
+    """Approve third parties, or mark them as not allowed. This changes the cases; it blocks nothing."""
+    if as_ not in (*services.DECISIONS, "undecided"):
+        raise typer.BadParameter("--as must be approved, rejected or undecided")
+    if not party and not finish:
+        raise typer.BadParameter("name a third party, or use --finish")
+    try:
+        _engine().decide(dict.fromkeys(party or [], None if as_ == "undecided" else as_), finish)
+    except analyze.NotFound as error:
+        raise typer.BadParameter(f"no such third party: {error.args[0]}") from None
+    _say(f"{', '.join(party)}: {as_}" if party else "First review finished", "green")
 
 
 def _case_list(cases: list[dict]) -> None:

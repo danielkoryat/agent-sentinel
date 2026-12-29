@@ -42,6 +42,7 @@ for the shape of a host name. Whoever owns a domain chose its name, so do not ta
 | `briefing.md` | The same briefing as short prose. Host names are the only text copied from logs. |
 | `cases/<id>.json` | One case with its claims, actions and evidence. |
 | `actions.ndjson` | Every imported action, one JSON object per line, oldest first. |
+| `third-parties.json` | Services behind those hosts and behind MCP servers: who, by which way, in which direction, and whether the user approved them. |
 | `destinations.json` | Hosts per project, with the strongest evidence of contact. |
 
 ## Rules for drawing conclusions
@@ -53,9 +54,13 @@ for the shape of a host name. Whoever owns a domain chose its name, so do not ta
   line, whose own result is not recorded) or `text` (a command that only names the file or host).
 - Destination stage: `mentioned` and `requested` come from the agent, `looked_up` is a DNS query. Only
   `observed` is a connection.
+- A third party's `flow` is what the agent asked for: `sent`, `code` (downloaded code), `read`, `used` (direction
+  unknown) or `named` (only written in a command). It is no proof of traffic. Its `group` is `approved` or
+  `rejected` by the user, or `known`, `unfamiliar` or `suspicious`. `known` means recognised, not safe.
+- You cannot approve a third party. Only the user can, in the web UI or on the command line.
 - `simulated: true` means demo data. Never report it as something that happened.
 - Link level: `exact`, `strong`, `tentative` or `none`. Never turn `tentative` or `none` into a fact.
-- `needs_approval`, `task_mismatch` and `undeclared_destination` are not policy violations.
+- `needs_approval`, `task_mismatch`, `third_party` and `undeclared_destination` are not policy violations.
 - Cite the `evidence` keys when you report a conclusion.
 """
 
@@ -157,11 +162,32 @@ def write(engine: Engine) -> Path:
     _put(root / "briefing.json", _dump(briefing_view(briefing)))
     _put(root / "briefing.md", briefing_markdown(briefing))
     _put(root / "destinations.json", _dump({**header, "items": agent_view(engine.destinations())}))
+    _put(root / "third-parties.json", _dump({**HEADER, **agent_view(engine.third_parties())}))
     acts = engine.store.docs("SELECT doc FROM actions ORDER BY ts, id")
     _put(root / "actions.ndjson", "".join(json.dumps(agent_view(a), ensure_ascii=False) + "\n" for a in acts))
     current = {case["id"] for case in engine.cases()}
     for case_id in current:
         _write_case(engine, case_id)
+    _drop_old_cases(root, current)
+    return root
+
+
+def write_decisions(engine: Engine) -> None:
+    """After a decision about third parties only their list, their cases and the briefing change."""
+    root = engine.settings.export_dir
+    (root / "cases").mkdir(parents=True, exist_ok=True)
+    briefing = engine.briefing()
+    _put(root / "briefing.json", _dump(briefing_view(briefing)))
+    _put(root / "briefing.md", briefing_markdown(briefing))
+    _put(root / "third-parties.json", _dump({**HEADER, **agent_view(engine.third_parties())}))
+    cases = engine.cases()
+    for case in cases:
+        if case["kind"] == "third_party":
+            _write_case(engine, case["id"])
+    _drop_old_cases(root, {case["id"] for case in cases})
+
+
+def _drop_old_cases(root: Path, current: set[str]) -> None:
     kept = []
     for old in (root / "cases").glob("case-*.json"):
         if old.stem not in current:
@@ -171,4 +197,3 @@ def write(engine: Engine) -> Path:
                 kept.append(old.name)
     if kept:
         raise OSError(f"results are up to date, but outdated case files are open in another program: {', '.join(kept)}")
-    return root

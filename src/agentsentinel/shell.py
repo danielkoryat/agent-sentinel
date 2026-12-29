@@ -56,6 +56,9 @@ def commands(line: str, dialect: str = "bash") -> tuple[Command, ...]:
     return parse(line, dialect).commands
 
 
+NO_FACTS = {"commands": [], "implied": [], "names": [], "partial": False}
+
+
 def facts(line: str, dialect: str) -> dict:
     """What rules and links need to know about a command line, taken from its full text during import."""
     parsed = parse(line, dialect)

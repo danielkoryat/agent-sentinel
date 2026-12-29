@@ -49,4 +49,9 @@ def build(engine: Engine) -> MCPServer:
         """Hosts per project, and whether each was mentioned, requested or observed."""
         return answer(engine.destinations())
 
+    @server.tool()
+    def list_third_parties() -> dict:
+        """Services and MCP servers that agents dealt with, the direction of each request, and the user's decision."""
+        return answer(engine.third_parties())
+
     return server

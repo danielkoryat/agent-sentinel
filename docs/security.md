@@ -16,8 +16,8 @@ can confirm or contradict a transcript.
 | | |
 |---|---|
 | Reads | Only sources you name: transcripts, exported files, one settings file |
-| Stores | Time, tool, outcome, paths, hosts, the first 240 characters of a request, a hash and the location of the source line. For a command: its first 2,000 characters, and a list of the commands it contains with each argument cut to 200 characters |
-| Does not store | Tool output, file contents, full prompts, environment variables, unrelated command lines from Sysmon |
+| Stores | Time, tool, outcome, paths, hosts, the first 240 characters of a request, a hash and the location of the source line. For a command: its first 2,000 characters, and a list of the commands it contains with each argument cut to 200 characters. For a browser or MCP call: the hosts of the addresses it was given |
+| Does not store | Tool output, file contents, full prompts, arguments of MCP tools, environment variables, unrelated command lines from Sysmon |
 | Masks | Known token formats and values that look like passwords, before anything is written |
 | Keeps | 30 days. Change `retention_days` in `config.toml`; delete all with `agentsentinel purge --all` |
 | Sends | Nothing. The only download is `setup-numbat` |
@@ -37,7 +37,8 @@ the hash taken at import. It is shown, not stored.
 - Text from logs is written to the page as text, and the page allows no inline or remote code.
 - Control characters and text-direction overrides are shown in visible form.
 - Text from logs is marked `untrusted` in everything meant for agents. The MCP server is read-only, so an
-  agent cannot clear its own cases.
+  agent cannot clear its own cases or approve a service through it. An agent with a shell could still run the
+  command line tool as you, as described under the trust boundary.
 - The Numbat download is pinned to one version and one SHA-256. The program itself is not signed by its
   publisher.
 
@@ -46,7 +47,13 @@ the hash taken at import. It is shown, not stored.
 - **Other agents.** Only Claude Code has been tested. Numbat also reads other
   agents, but their results are not verified here.
 - **Hosted sessions** and anything a remote MCP server does.
-- **What was sent.** A connection never shows its content.
+- **What was sent.** A connection never shows its content. *Information sent* means that the agent asked for a
+  request that sends.
+- **Services that a command does not name.** `git push origin` hides its server behind the word `origin`. A script
+  in a file, or a program with its own configuration, can contact any service without a trace here.
+- **Whether a third party is safe.** *Known* means that the name is on a built-in list, and *suspicious* means that
+  the address shows one of a few signs. Neither is a reputation check, because that would tell somebody else which
+  hosts you use. Domain owners are estimated from the name.
 - **Child processes,** unless you import Sysmon events.
 - **Which PowerShell command started a process.** Claude Code hides that text from process telemetry, so
   such links are never better than *tentative*.

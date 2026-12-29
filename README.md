@@ -50,7 +50,7 @@ uv run agentsentinel import-network records.ndjson
 |---|---|
 | What did my agents do, and what should I look at first? | Briefing |
 | Did a prohibited action run, or was it only requested or refused? | Cases, with the evidence for each claim |
-| Which hosts were contacted, by which command, and how sure is that? | Destinations |
+| Which outside services did my agents deal with, and did they send anything there? | Third parties |
 | What would a stricter policy have flagged? | Policy, **Preview the effect** |
 | Which permissions are broad or unused? | Policy, Agent permissions |
 | What could not be seen? | Coverage, and at the end of every briefing |
@@ -59,13 +59,30 @@ A case keeps three things apart: **severity** (how bad it would be), **confidenc
 evidence supports it) and **coverage** (what was not visible). Each claim is marked *observed*,
 *inferred* or *unknown*, and the first two cite the source line.
 
+## Third parties
+
+The **Third parties** screen lists every outside service that an agent named, called or used through MCP, a
+script or a browser. A built-in list recognises well-known companies; nothing is looked up online.
+
+| Group | A case opens when |
+|---|---|
+| Approved | One command names a secret file and sends to the service. Nothing else |
+| Known, not approved | Information was sent |
+| Unknown | Information was sent, or code was downloaded |
+| Suspicious: a bare address, a paste or request-collecting site, a tunnel, a name that imitates another | The agent asked for any contact. Its severity follows the action |
+| Not allowed, by your choice | The agent asked for any contact. Nothing is blocked |
+
+On the first visit you go through one list and approve what you use on purpose. Until you finish it, well-known
+services open no cases. You can change a decision at any time, on the screen or with
+`agentsentinel decide github --as approved`. See [how it decides](docs/data-model.md#third-parties).
+
 ## For AI agents
 
 After every change, AgentSentinel writes a copy of the results for agents to `agent-export` in the data
 directory. `agent-export/README.md` explains the format. Text copied from logs is always under an
 `untrusted` key, because a log can contain instructions aimed at the agent that reads it.
 
-A read-only MCP server gives the same data. It cannot scan, change the policy or close a case:
+A read-only MCP server gives the same data. It cannot scan, change the policy, approve a service or close a case:
 
 ```powershell
 claude mcp add agentsentinel -- uv --directory C:\path\to\agent-sentinel run agentsentinel mcp

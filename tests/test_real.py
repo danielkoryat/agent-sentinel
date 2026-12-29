@@ -59,12 +59,16 @@ def test_command_line(demo_home, tmp_path):
     assert not (tmp_path / "default-home").exists()  # the demo leaves the user's own directory alone
     assert "SIMULATED" in run("briefing")
     found = json.loads(run("cases", "--json"))
-    assert len(found) == 9
+    assert len(found) == 11
     assert found[0]["title"] in run("case", found[0]["id"])
     run("mark", found[0]["id"], "expected", "--note", "x")
     run("mark", found[0]["id"], "nonsense", code=2)
     assert "partial" in run("scan")  # repeats the configured source
-    assert len(json.loads(run("cases", "--state", "open", "--json"))) == 8
+    assert len(json.loads(run("cases", "--state", "open", "--json"))) == 10
+    assert "githud.test" in run("third-parties") and "githud.test" not in run("third-parties", "--group", "known")
+    run("decide", "github", "atlassian", "npm", "--finish")
+    assert "approved (4)" not in run("third-parties") and "approved (3)" in run("third-parties")
+    run("decide", "never-seen", code=2)
     assert "Valid" in run("policy", "check", str(Path(demo_home) / "policy.toml"))
     assert "Numbat 0.3.0" in run("doctor")
     run("purge", code=2)
@@ -195,7 +199,9 @@ def test_user_interface(page, engine):
         f"#/cases/{push}",
         "#/activity",
         "#/sessions/hostile",
-        "#/destinations",
+        "#/third-parties",
+        "#/third-parties?show=suspicious",
+        "#/activity?party=github",
         "#/policy",
         "#/coverage",
     ]
@@ -255,6 +261,18 @@ def test_user_interface(page, engine):
     page.get_by_role("button", name="Expected here").click()
     page.get_by_text("Saved: Expected here.").wait_for()
     assert engine.case(push)["disposition"] == "expected" and engine.case(push)["note"] == "looked at it"
+
+    # The first list of third parties: approve one, and the rest open cases.
+    page.goto(page.root + "#/third-parties")
+    page.locator(".first label", has_text="GitHub").click()
+    page.get_by_role("button", name="Approve 1 and finish").click()
+    page.get_by_text("Saved. The cases were updated.").wait_for()
+    assert page.locator(".first").count() == 0
+    parties = {x["key"]: x["group"] for x in engine.third_parties()["items"]}
+    assert parties["github"] == "approved" and parties["atlassian"] == "known"
+    assert "Information sent to Atlassian" in {c["title"] for c in engine.cases()}
+    page.get_by_role("button", name="Not allowed: Atlassian").click()
+    page.locator(".party.rejected", has_text="Atlassian").wait_for()
 
     # Change the policy: an error is shown, saving needs a preview.
     page.goto(page.root + "#/policy")

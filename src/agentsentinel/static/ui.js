@@ -55,10 +55,11 @@ export const VERDICT = { deny: "Prohibited", ask: "Needs approval", allow: "Allo
 export const KIND = {
   policy_violation: "Policy violation", needs_approval: "Needs approval", policy_conflict: "Policy conflict",
   detection: "Detection by Numbat", task_mismatch: "Possible mismatch with the request",
-  undeclared_destination: "Undeclared destination", possible_exposure: "Possible exposure",
+  third_party: "Third party", undeclared_destination: "Undeclared destination", possible_exposure: "Possible exposure",
 };
 export const REVIEW = { open: "Open", confirmed: "Confirmed", expected: "Expected here", false_positive: "False positive", resolved: "Resolved" };
-export const STAGE = { mentioned: "Named in a command", requested: "Requested by a tool", looked_up: "Name looked up", observed: "Connection observed" };
+// What the agent asked for, with an icon.
+export const FLOW = { sent: ["Information sent", "send"], code: ["Code downloaded", "download"], used: ["Used, direction unknown", "swap"], read: ["Read", "file_read"], named: ["Only named in a command", "none"] };
 export const ACTION = { command: "Command", mcp: "MCP tool", tool: "Other tool", network: "Web request", file_write: "File change", file_read: "File read", file_delete: "File removal" };
 export const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 // How network records are tied to actions, for example "2 strong, 1 not attributed".
@@ -69,7 +70,10 @@ const ICONS = {
   overview: "M4 4h7v9H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 15h7v5H4z",
   cases: "M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.800-1.200-8-4.500-8-9V6zM12 8v5M12 16v.1",
   activity: "M3 12h4l3-7 4 14 3-7h4",
-  destinations: "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
+  send: "M12 19V5M6 11l6-6 6 6",
+  download: "M12 4v11M7 11l5 5 5-5M5 20h14",
+  swap: "M4 9h15M15 5l4 4-4 4M20 16H5M9 12l-4 4 4 4",
+  parties: "M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
   policy: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.500v5M9 14.500v5",
   coverage: "M2.500 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12zM12 9a3 3 0 100 6 3 3 0 000-6z",
   search: "M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4.500 4.500",
@@ -149,6 +153,9 @@ export function actionItem(a, { withSession = true } = {}) {
 }
 export const fact = (name, value) => h("div", {}, h("dt", {}, name), h("dd", { dir: "auto" }, value));
 
+// A case about a third party can span several projects.
+export const whereabouts = (c) => (c.projects?.length > 1 ? h("span", { class: "project", title: c.projects.join("\n") }, plural(c.projects.length, "project")) : project(c.project));
+
 export function caseItem(c) {
   return h("li", { class: "case " + c.severity }, h("a", { href: link(["cases", c.id]) },
     mark(c.severity),
@@ -156,7 +163,7 @@ export function caseItem(c) {
       h("h3", {}, h("span", { class: "sr" }, `${c.severity} severity: `), c.title),
       h("p", {}, c.conclusion)),
     h("div", { class: "meta" },
-      h("span", {}, project(c.project)),
+      h("span", {}, whereabouts(c)),
       h("span", {}, KIND[c.kind] || c.kind),
       c.disposition !== "open" && h("span", { class: "tag" }, REVIEW[c.disposition]),
       c.activity_since_review && h("span", { class: "tag warn" }, "New evidence since your review")),

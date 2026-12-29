@@ -120,7 +120,17 @@ class Engine:
 
     @locked
     def actions(
-        self, *, q=None, session=None, project=None, kind=None, status=None, verdict=None, limit=100, offset=0
+        self,
+        *,
+        q=None,
+        session=None,
+        project=None,
+        kind=None,
+        status=None,
+        verdict=None,
+        party=None,
+        limit=100,
+        offset=0,
     ) -> dict:
         where, args = ["1=1"], []
         for column, value in (
@@ -136,6 +146,9 @@ class Engine:
         if verdict == "flagged":  # any rule matched
             where[-1] = "verdict IN ('deny', 'ask', 'conflict')"
             args.pop()
+        if party:
+            where.append("id IN (SELECT action_id FROM contacts WHERE party = ?)")
+            args.append(party)
         if q:
             needle = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             fields = ("command", "file_path", "url", "tool", "mcp", "project")
@@ -184,6 +197,18 @@ class Engine:
     @locked
     def destinations(self) -> list[dict]:
         return analyze.destinations(self.store, self.settings)
+
+    @locked
+    def third_parties(self, days: float | None = None) -> dict:
+        since = fmt_ts(parse_ts(now_ts()) - _days(days)) if days else None
+        return analyze.third_parties(self.store, self.settings, since)
+
+    @locked
+    def decide(self, choices: dict[str, str | None], finish: bool = False) -> dict:
+        """Approve third parties or mark them as not allowed. Nothing is blocked; this only changes the cases."""
+        analyze.decide(self.store, self.settings, choices, finish)
+        export.write_decisions(self)
+        return self.third_parties()
 
     @locked
     def coverage(self) -> dict:

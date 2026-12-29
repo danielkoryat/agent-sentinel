@@ -42,6 +42,11 @@ class Feedback(BaseModel):
     note: str | None = Field(None, max_length=1000)
 
 
+class Decisions(BaseModel):
+    decisions: dict[str, Literal["approved", "rejected"] | None] = Field(default_factory=dict, max_length=2000)
+    finish: bool = False
+
+
 class PolicyText(BaseModel):
     text: str = Field(max_length=256_000)
 
@@ -117,11 +122,20 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
         kind: str | None = None,
         status: str | None = None,
         verdict: str | None = None,
+        party: Annotated[str | None, Query(max_length=300)] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0, le=10**9)] = 0,
     ):
         return engine.actions(
-            q=q, session=session, project=project, kind=kind, status=status, verdict=verdict, limit=limit, offset=offset
+            q=q,
+            session=session,
+            project=project,
+            kind=kind,
+            status=status,
+            verdict=verdict,
+            party=party,
+            limit=limit,
+            offset=offset,
         )
 
     @api.get("/sessions")
@@ -135,6 +149,14 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
     @api.get("/destinations")
     def destinations():
         return engine.destinations()
+
+    @api.get("/third-parties")
+    def third_parties(days: Annotated[float | None, Query(gt=0, le=365)] = None):
+        return engine.third_parties(days)
+
+    @api.post("/third-parties/decisions")
+    def decide(body: Decisions):
+        return engine.decide(body.decisions, body.finish)
 
     @api.get("/coverage")
     def coverage():

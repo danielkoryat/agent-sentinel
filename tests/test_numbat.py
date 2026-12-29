@@ -70,7 +70,7 @@ def test_importing_twice_changes_nothing(store, settings):
     first = numbat.ingest(store, settings, lines, "x")
     before = analyzed(store, settings)
     second = numbat.ingest(store, settings, lines, "x")
-    assert (first["new"], second["new"], second["duplicate"], second["changed"]) == (99, 0, 99, 0)
+    assert (first["new"], second["new"], second["duplicate"], second["changed"]) == (112, 0, 112, 0)
     assert analyzed(store, settings) == before
 
 

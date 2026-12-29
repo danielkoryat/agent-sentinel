@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import actions as actions_mod
 from . import cases as cases_mod
-from . import correlate, permissions
+from . import correlate, permissions, services
 from .cases import plural
 from .config import Settings
 from .policy import Policy
@@ -28,7 +28,7 @@ def run(store: Store, settings: Settings, policy: Policy) -> dict:
     """Recompute actions, links and cases in one transaction."""
     built = compute(store, settings, policy)
     with store.tx() as db:
-        for table in ("actions", "links", "cases"):
+        for table in ("actions", "contacts", "links", "cases"):
             db.execute(f"DELETE FROM {table}")
         db.executemany(
             "INSERT INTO actions VALUES (?,?,?,?,?,?,?,?)",
@@ -38,23 +38,13 @@ def run(store: Store, settings: Settings, policy: Policy) -> dict:
             ],
         )  # fmt: skip
         db.executemany(
-            "INSERT INTO links VALUES (?,?,?)", [(k, x["level"], json.dumps(x)) for k, x in built["links"].items()]
+            "INSERT INTO contacts VALUES (?,?,?,?,?)",
+            [(a["id"], c["key"], c["host"], c["flow"], c["via"]) for a in built["actions"] for c in a["contacts"]],
         )
         db.executemany(
-            "INSERT INTO cases VALUES (?,?,?,?,?,?,?)",
-            [
-                (
-                    c["id"],
-                    c["kind"],
-                    cases_mod.rank(c),
-                    c["first_ts"],
-                    c["last_ts"],
-                    json.dumps(_without_members(c)),
-                    json.dumps(c["members"]),
-                )
-                for c in built["cases"]
-            ],
+            "INSERT INTO links VALUES (?,?,?)", [(k, x["level"], json.dumps(x)) for k, x in built["links"].items()]
         )
+        _insert_cases(db, built["cases"])
         for key, value in (
             ("orphan_results", built["orphans"]),
             ("analyzed_at", now_ts()),
@@ -63,6 +53,16 @@ def run(store: Store, settings: Settings, policy: Policy) -> dict:
         ):
             db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, json.dumps(value)))
     return {"actions": len(built["actions"]), "cases": len(built["cases"]), "network": len(built["links"])}
+
+
+def _insert_cases(db, cases: list[dict]) -> None:
+    db.executemany(
+        "INSERT INTO cases VALUES (?,?,?,?,?,?,?)",
+        [
+            (c["id"], c["kind"], cases_mod.rank(c), c["first_ts"], c["last_ts"], json.dumps(_without_members(c)), json.dumps(c["members"]))
+            for c in cases
+        ],
+    )  # fmt: skip
 
 
 def _without_members(case: dict) -> dict:
@@ -100,10 +100,16 @@ def compute(store: Store, settings: Settings, policy: Policy) -> dict:
     prompts = store.rows("SELECT * FROM events WHERE event_type = 'prompt.user' ORDER BY ts, key")
     cases += cases_mod.mismatch_cases(prompts, actions, ctx)
     cases += cases_mod.network_cases(network, links, actions, settings.known_hosts, actions_mod.named_hosts(store))
+    cases += _third_party_cases(store, settings, actions, ctx)
     known = {r["key"] for r in store.rows("SELECT key FROM events UNION ALL SELECT key FROM network")}
     for case in cases:
         cases_mod.check(case, known)
     return {"actions": actions, "links": links, "cases": cases, "orphans": extra["orphan_results"]}
+
+
+def _third_party_cases(store: Store, settings: Settings, actions: list[dict], ctx: dict) -> list[dict]:
+    chosen = {r["party"]: r["decision"] for r in store.rows("SELECT * FROM decisions")}
+    return cases_mod.third_party_cases(actions, chosen, settings.known_hosts, services_reviewed(store), ctx)
 
 
 def sessions(store: Store) -> list[dict]:
@@ -242,6 +248,131 @@ def destinations(store: Store, settings: Settings) -> list[dict]:
         for e in table.values()
     ]  # fmt: skip
     return sorted(out, key=lambda e: e["last_ts"] or "", reverse=True)
+
+
+# --- third parties ----------------------------------------------------------------------------------------
+def services_reviewed(store: Store) -> bool:
+    """Whether the user has finished the first list of services."""
+    return store.one("SELECT 1 AS x FROM meta WHERE key = 'services_reviewed'") is not None
+
+
+def decide(store: Store, settings: Settings, choices: dict[str, str | None], finish: bool) -> None:
+    """Record what the user thinks of some third parties, and rebuild only the cases that follow from it."""
+    known = {r["party"] for r in store.rows("SELECT DISTINCT party FROM contacts UNION SELECT party FROM decisions")}
+    known |= {s["key"] for s in third_parties(store, settings)["items"]}
+    for key, choice in choices.items():
+        if choice is not None and choice not in services.DECISIONS:
+            raise ValueError(f"a decision must be one of {', '.join(services.DECISIONS)}")
+        if key not in known:
+            raise NotFound(key)
+    now = now_ts()
+    with store.tx() as db:
+        for key, choice in choices.items():
+            if choice is None:
+                db.execute("DELETE FROM decisions WHERE party = ?", (key,))
+            else:
+                db.execute("INSERT OR REPLACE INTO decisions VALUES (?,?,?)", (key, choice, now))
+        if finish:
+            db.execute("INSERT OR IGNORE INTO meta VALUES ('services_reviewed', ?)", (json.dumps(now),))
+        acts = store.docs(
+            "SELECT doc FROM actions WHERE id IN (SELECT action_id FROM contacts WHERE flow != 'named')"
+            " OR json_extract(doc, '$.sensitive_read') ORDER BY ts, id"
+        )
+        ctx = {
+            "network_times": [parse_ts(r["ts"]).timestamp() for r in store.rows("SELECT ts FROM network ORDER BY ts")]
+        }
+        db.execute("DELETE FROM cases WHERE kind = 'third_party'")
+        _insert_cases(db, _third_party_cases(store, settings, acts, ctx))
+
+
+def third_parties(store: Store, settings: Settings, since: str | None = None) -> dict:
+    """Who the agents dealt with: by which way, from which projects, and in which direction."""
+    table: dict[str, dict] = {}
+    skipped: set[str] = set()
+
+    def entry(key: str, host: str | None) -> dict:
+        return table.setdefault(key, {
+            **services.describe(key, host), "actions": 0, "refused": 0, "flow": "named", "flows": Counter(), "via": Counter(),
+            "projects": {}, "hosts": {}, "observed": 0, "first_ts": None, "last_ts": None,
+        })  # fmt: skip
+
+    def note(target: dict, ts: str | None, flow: str, stopped: bool = False) -> None:
+        if ts:
+            target["first_ts"] = min(target["first_ts"] or ts, ts)
+            target["last_ts"] = max(target["last_ts"] or ts, ts)
+        if not stopped and services.FLOWS.index(flow) > services.FLOWS.index(target["flow"]):
+            target["flow"] = flow
+
+    def part(e: dict, kind: str, name: str | None, **more) -> dict:
+        blank = {"actions": 0, "flow": "named", "first_ts": None, "last_ts": None, **more}
+        return e[kind].setdefault(name, blank)
+
+    order = services.FLOWS
+    grouped: dict[tuple, list[dict]] = defaultdict(list)
+    for r in store.rows(
+        "SELECT c.*, a.ts, a.project, a.status FROM contacts c JOIN actions a ON a.id = c.action_id"
+        " WHERE (? IS NULL OR a.ts >= ?) ORDER BY a.ts", (since, since)
+    ):  # fmt: skip
+        grouped[(r["party"], r["action_id"])].append(r)
+    for (key, _), rows in grouped.items():
+        # One action can name several hosts of one party. It counts once, with the strongest thing it asked for.
+        lead = max(rows, key=lambda r: order.index(r["flow"]))
+        stopped = lead["status"] == "refused"
+        e = entry(key, lead["host"])
+        e["actions"] += 1
+        e["refused"] += stopped
+        e["flows"][lead["flow"]] += not stopped
+        e["via"][lead["via"]] += 1
+        note(e, lead["ts"], lead["flow"], stopped)
+        p = part(e, "projects", lead["project"])
+        p["actions"] += 1
+        note(p, lead["ts"], lead["flow"], stopped)
+        for r in rows:
+            if r["host"]:
+                h = part(e, "hosts", r["host"], observed=0)
+                h["actions"] += 1
+                note(h, r["ts"], r["flow"], stopped)
+    for d in destinations(store, settings):
+        if not services.is_outside(d["host"]):
+            skipped.add(d["host"])
+        elif d["observed"] and set(d["links"]) - {"none"} and (since is None or d["last_ts"] >= since):
+            # Only connections tied to an agent. Other programs use the network too.
+            key = services.identify(d["host"])["key"]
+            e = entry(key, d["host"])
+            h = part(e, "hosts", d["host"], observed=0)
+            for target in (e, h, part(e, "projects", d["project"])):
+                note(target, d["last_ts"], "used")
+            h["observed"] += d["observed"]
+            e["observed"] += d["observed"]
+    chosen = {r["party"]: r for r in store.rows("SELECT * FROM decisions")}
+    by_party = {c["party"]: c["id"] for c in store.docs("SELECT doc FROM cases WHERE kind = 'third_party'")}
+    items = []
+    for key, e in table.items():
+        mark = chosen.get(key)
+        settled = services.in_settings(e, settings.known_hosts, list(e["hosts"]))
+        group = services.group_of(e, mark["decision"] if mark else None, settled)
+        items.append({
+            **e, "group": group,
+            "decided_by": "you" if mark else "settings" if settled else None,
+            "decided_at": mark["updated_at"] if mark else None,
+            # Reading a page needs no decision. Anything that sends, installs or cannot be told apart does.
+            "waiting": group in ("known", "unfamiliar", "suspicious") and e["actions"] > 0 and e["flow"] in ("sent", "code", "used"),
+            "case_id": by_party.get(key),
+            "flows": {k: v for k, v in e["flows"].items() if v}, "via": dict(e["via"]),
+            "projects": _busiest([{"project": k, **v} for k, v in e["projects"].items()]),
+            "hosts": _busiest([{"host": k, **v} for k, v in e["hosts"].items()])[:100], "host_count": len(e["hosts"]),
+        })  # fmt: skip
+    items.sort(key=lambda e: (-order.index(e["flow"]), -e["actions"], e["name"].lower()))
+    return {
+        "simulated": settings.simulated,
+        "reviewed": services_reviewed(store),
+        "left_out": len(skipped),
+        "items": items,
+    }
+
+
+def _busiest(items: list[dict]) -> list[dict]:
+    return sorted(items, key=lambda x: -x["actions"])
 
 
 BASELINE_SESSIONS = 3

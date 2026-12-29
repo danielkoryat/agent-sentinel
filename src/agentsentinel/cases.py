@@ -11,6 +11,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 
+from . import services
 from .actions import RAN
 from .policy import Policy
 from .textutil import is_loopback, parse_ts, path_matches, text_matches
@@ -131,7 +132,7 @@ def _strongest(actions: list[dict]) -> str:
 
 
 def _lower(severity: str, steps: int) -> str:
-    return SEVERITY[max(0, SEVERITY.index(severity) - steps)]
+    return SEVERITY[min(len(SEVERITY) - 1, max(0, SEVERITY.index(severity) - steps))]
 
 
 def _near(times: list[float], ts: str | None) -> bool:
@@ -525,6 +526,130 @@ def _exposure(session: str, attributed_host: str | None, found: list[tuple], con
         coverage={"level": "partial" if linked else "limited",
                   "gaps": ["Payload content is not visible."] + ([] if linked else ["The network record cannot be attributed to a session."])},
         network=keys[:MAX_LISTED], all_network=keys, host=hosts[0],
+    )  # fmt: skip
+
+
+# --- third parties ------------------------------------------------------------------------------------------
+_FLAGGED = ("deny", "ask", "conflict")
+_DID = {
+    "sent": "send information to",
+    "code": "download code from",
+    "used": "use",
+    "read": "read from",
+}
+_BASIS = [
+    (("command", "web", "browser"), "observed", ""),
+    (("script",), "inferred", ", by the text of a script. It may not have reached that line"),
+    (("mcp",), "inferred", ", by the name of the MCP tool. Its arguments are not stored"),
+]
+_WHO = {
+    "rejected": "You marked it as not allowed.",
+    "suspicious": "Its address has a warning sign.",
+    "unfamiliar": "It is not in the list of well-known services, and you have not approved it.",
+    "known": "It is a well-known service that you have not approved.",
+    "approved": "You approved this service.",
+}
+
+
+def third_party_cases(
+    actions: list[dict], decisions: dict[str, str], known_hosts: list[str], reviewed: bool, ctx: dict
+) -> list[dict]:
+    """One case per third party, by who it is together with what the agent asked to do there.
+
+    Until the user has gone through the first list of services, well-known ones wait there without a case."""
+    met: dict[str, list[tuple[dict, dict]]] = defaultdict(list)
+    for a in actions:
+        for c in a.get("contacts", ()):
+            if c["flow"] != "named":
+                met[c["key"]].append((a, c))
+    secrets = defaultdict(list)
+    for a in actions:
+        if a["sensitive_read"] and a["ts"] and a["status"] != "refused":
+            secrets[a["session_id"]].append((parse_ts(a["ts"]).timestamp(), a))
+    cases = []
+    for key, found in met.items():
+        party = services.describe(key, next((c["host"] for _, c in found if c["host"]), None))
+        hosts = sorted({c["host"] for _, c in found if c["host"]})
+        group = services.group_of(party, decisions.get(key), services.in_settings(party, known_hosts, hosts))
+        if group != "rejected":
+            found = [(a, c) for a, c in found if not (c["host"] and text_matches(c["host"], known_hosts or ["-"]))]
+        if case := _third_party(party, group, found, secrets, reviewed, ctx):
+            cases.append(case)
+    return cases
+
+
+def _third_party(party: dict, group: str, found: list[tuple], secrets: dict, reviewed: bool, ctx: dict) -> dict | None:
+    levels = services.SEVERITY[group]
+    sent = [a for a, c in found if c["flow"] == "sent" and a["status"] != "refused"]
+    direct = [a for a, c in found if c["secret"] and a["status"] != "refused"]
+    ids = {a["id"] for a in direct}
+    before = []
+    for a in sent:
+        at = parse_ts(a["ts"]).timestamp() if a["ts"] else 0
+        before += [r for t, r in secrets.get(a["session_id"], ()) if 0 <= at - t <= NEAR and r["id"] not in ids]
+    if group == "approved" or (group == "known" and not reviewed):
+        if not direct:  # a secret and an outgoing request in one command matter wherever it goes
+            return None
+        levels, found = {"sent": "low"}, [(a, c) for a, c in found if a["id"] in ids]
+    if group not in ("suspicious", "rejected"):
+        found = [(a, c) for a, c in found if a["status"] != "refused"]
+    flow = max((c["flow"] for _, c in found if c["flow"] in levels), key=services.FLOWS.index, default=None)
+    if flow is None:
+        return None
+    acts = list({a["id"]: a for a, c in found if c["flow"] in levels}.values())
+    leading = [(a, c) for a, c in found if c["flow"] == flow]
+    if (
+        group in ("known", "unfamiliar")
+        and not (direct or before)
+        and all(a["policy"]["verdict"] in _FLAGGED for a, _ in leading)
+    ):
+        return None  # a policy case already asks about exactly these actions
+    state = _strongest([a for a, _ in leading])
+    severity = levels[flow]
+    if direct:
+        severity = "critical" if group in ("suspicious", "rejected") else "high"
+    elif before:
+        severity = _lower(severity, -1)
+    if state == "refused":
+        severity = "info"
+    elif state == "proposed":
+        severity = _lower(severity, 1)
+    projects = sorted({a["project"] for a in acts if a["project"]})
+    claims = []
+    for wanted in reversed(services.FLOWS):
+        for ways, status, basis in _BASIS:
+            some = {a["id"]: a for a, c in found if c["flow"] == wanted and wanted in levels and c["via"] in ways}
+            if some:
+                text = f"{plural(len(some), 'action')} asked to {_DID[wanted]} {party['name']}{basis}."
+                claims.append(claim(status, text, _requests(list(some.values()))))
+    claims += execution_claims(acts)
+    if party["signals"]:
+        claims.append(claim("inferred", f"{'; '.join(party['signals'])}.", _requests(acts)))
+    if direct:
+        claims.append(claim("observed", f"{plural(len(direct), 'action')} named a sensitive file in the part that sends.", _requests(direct)))  # fmt: skip
+    if before:
+        read = list({a["id"]: a for a in before}.values())
+        claims.append(claim("observed", f"The same session read or named a sensitive file up to {int(NEAR // 60)} minutes before sending. A key read from it to sign in would look the same.", _requests(read)))  # fmt: skip
+    claims.append(claim("unknown", "What was sent or received. The transcript shows the request, not the traffic."))
+    title = {"sent": "Information sent to", "code": "Code downloaded from", "used": "Work with", "read": "Reading from"}
+    asked_only = state in ("proposed", "refused")
+    return _case(
+        "third_party", (party["key"],), acts,
+        title=f"{title[flow]} {party['name']}" if not asked_only else f"Request to {_DID[flow]} {party['name']}",
+        conclusion=f"The agent asked to {_DID[flow]} {party['name']}. {_WHO[group]}"
+        + (" The command that sends names a sensitive file." if direct else
+           " A sensitive file was read or named shortly before. That does not show that the file was sent." if before else "")
+        + (" It was stopped before running." if state == "refused" else " There is no evidence that it ran." if state == "proposed" else ""),
+        verdict="observation", state=state, severity=severity,
+        confidence="low" if any(a["conflicting_results"] for a, _ in leading) else "medium",
+        claims=claims,
+        alternatives=["The service is part of your normal work." if group != "suspicious" else "The address belongs to you or to somebody you know.",
+                      "The request carried only a query or test data."],
+        next_steps=["Open the cited records and look at what the command would have sent.",
+                    "On the Third parties screen, approve the service or mark it as not allowed."]
+        + (["If the sensitive file may have been sent, replace the secrets in it."] if direct or before else []),
+        coverage=_coverage(ctx, acts), party=party["key"], group=group, flow=flow,
+        **({} if len(projects) == 1 else {"project": None}), projects=projects,
     )  # fmt: skip
 
 

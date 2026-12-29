@@ -51,6 +51,31 @@ A decision covers the actions, their statuses and the network records that the c
 Anything new reopens the case, also an old action that is imported late, or a request that turns out to have
 run. `expected` is the exception: it covers repeats.
 
+## Third parties
+
+A third party is a service from the built-in list (`catalog.toml`), a registered domain, a public address, or an
+MCP server that the list does not know. Hosts under shared hosting, such as `name.github.io`, count one by one,
+because anybody can publish there. This computer, the local network and reserved example names are left out.
+
+`flow` says what the agent asked for, strongest first:
+
+| Flow | Read from |
+|---|---|
+| `sent` | An upload or a changing request (`curl -d`, `-X POST`, `scp` to a host, `git push` with an address, `gh pr create`), or an MCP tool whose name says so (`create`, `update`, `send`) |
+| `code` | An installer, a script file, or a download that is piped into an interpreter |
+| `used` | Contact whose direction the record does not show, such as `ssh` or an MCP tool called `execute` |
+| `read` | A download, a query, a page opened in the browser |
+| `named` | The address is only written in a command. It never opens a case |
+
+Each command of a line is judged with the hosts that it names itself. For a script inside the command line, such
+as a here-document, an address counts as contacted only if a call uses it, directly or through a variable. A sensitive file that the same session read up to
+10 minutes before sending raises the severity by one step. One that the sending command itself names raises it to
+at least high, also for an approved service.
+
+A case never says that information arrived. It says that the agent asked for it, and how the action ended.
+
+Hosts under `known_hosts` in `config.toml` count as approved: `known_hosts = ["*.anthropic.com", "*.my-company.com"]`.
+
 ## Destination stage
 
 `mentioned` (named in a command), `requested` (given to a web tool), `looked_up` (a DNS query) and

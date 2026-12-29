@@ -1,8 +1,8 @@
 // Views and routing. Values from the API reach the page only through h() in ui.js, as text.
 
 import {
-  ACTION, KIND, REVIEW, SEVERITIES, STAGE, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
-  icon, link, linkText, list, mark, num, plural, project, projectName, raw, segments, severity, status, table, target, verdict, when, words,
+  ACTION, FLOW, KIND, REVIEW, SEVERITIES, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
+  icon, link, linkText, list, mark, num, plural, project, projectName, raw, segments, severity, status, table, target, verdict, when, whereabouts, words,
 } from "./ui.js";
 import { bars, columns, flow, hideTip } from "./charts.js";
 
@@ -153,11 +153,13 @@ async function overviewView(_, query) {
         note: `${plural(p.sessions, "session")}${p.flagged ? `, ${num(p.flagged)} matched a rule` : ""}` })))),
       h("div", { class: "stack" },
         o.rules.length > 0 && card("Rules that matched", null, bars(o.rules.map((r) => ({ name: titles.get(r.id) || r.id, title: r.id, value: r.actions, href: "#/policy", note: r.refused ? `${num(r.refused)} stopped before they ran` : "" })))),
-        card("New destinations", "Hosts that no earlier session named.", later(async () => {
-          const fresh = (await api("/briefing?days=" + encodeURIComponent(days))).new_destinations;
-          if (fresh.length && !fresh.some((d) => d.baseline_ok)) return h("p", { class: "soft" }, "Nothing older is stored to compare this period with. Choose a shorter period.");
-          return fresh.length ? [h("ul", { class: "plain hosts" }, fresh.slice(0, 8).map((d) => h("li", {}, icon("network"), raw(d.host), h("span", { class: "soft small" }, STAGE[d.stage])))),
-            fresh.length > 8 && h("a", { class: "small", href: "#/destinations" }, `All ${num(fresh.length)}`)] : h("p", { class: "soft" }, "None in this period.");
+        card("Third parties", "Who information went to, by what your agents asked for.", later(async () => {
+          const { items } = await api("/third-parties?days=" + encodeURIComponent(days));
+          const main = items.filter((x) => x.flow !== "read" && x.flow !== "named"), waiting = main.filter((x) => x.waiting).length;
+          const order = Object.keys(GROUPS);
+          main.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+          return main.length ? [h("ul", { class: "plain hosts" }, main.slice(0, 7).map((x) => h("li", {}, icon(FLOW[x.flow][1]), h("b", { class: "name", dir: "auto" }, x.name), groupTag(x)))),
+            h("a", { class: "small", href: "#/third-parties" }, waiting ? `${num(waiting)} waiting for your decision` : `All ${num(items.length)}`)] : h("p", { class: "soft" }, "Nothing was sent or downloaded in this period.");
         })))),
   ];
 }
@@ -185,7 +187,7 @@ async function casesView(_, query) {
   const projects = [...new Map(all.map((c) => [(c.project || "").toLowerCase(), c.project])).values()].filter(Boolean);
   const states = [["", "All", all.length], ...Object.entries(REVIEW).map(([k, name]) => [k, name, all.filter((c) => c.disposition === k).length])];
   return [
-    heading("Cases", "Actions that broke a rule of yours, need your approval or match a known pattern, grouped by project."),
+    heading("Cases", "Actions that broke a rule of yours, need your approval, match a known pattern or reached a third party you have not approved."),
     h("div", { class: "filters" }, segments("Review state", states, state, (v) => go({ state: v })),
       segments("Severity", [["", "Any"], ...SEVERITIES.filter((x) => inState.some((c) => c.severity === x)).map((x) => [x, words(x), inState.filter((c) => c.severity === x).length])], level, (v) => go({ severity: v })),
       h("label", { class: "pick" }, h("span", { class: "sr" }, "Project"), h("select", { onchange: (e) => go({ project: e.target.value }) },
@@ -232,7 +234,7 @@ async function caseView([id]) {
     false_positive: "The tool was wrong", resolved: "Dealt with",
   };
   return [
-    h("p", { class: "crumb small" }, h("a", { href: "#/cases" }, "Cases"), " / ", project(c.project)),
+    h("p", { class: "crumb small" }, h("a", { href: "#/cases" }, "Cases"), " / ", whereabouts(c)),
     h("div", { class: "heading case-head " + c.severity }, h("div", {}, severity(c.severity), h("h1", {}, c.title), h("p", { class: "soft" }, c.conclusion))),
     h("div", { class: "aside-layout" },
       h("div", { class: "stack" },
@@ -253,7 +255,8 @@ async function caseView([id]) {
           h("label", {}, "Note", note)),
         h("section", { class: "card" }, h("h2", {}, "Details"), h("dl", { class: "facts tall" },
           fact("Type", KIND[c.kind] || c.kind), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level), fact("Last activity", when(c.last_ts)),
-          c.rule && fact("Rule", `${c.rule.id} (${c.rule.layer})`), fact("Project", c.project || "Unknown")),
+          c.rule && fact("Rule", `${c.rule.id} (${c.rule.layer})`), fact("Project", c.projects?.length > 1 ? c.projects.map(projectName).join(", ") : c.project || "Unknown"),
+          c.party && h("div", {}, h("dt", {}, "Third party"), h("dd", {}, h("a", { href: link(["third-parties"], { show: c.group }) }, `Decide about it`)))),
           c.rule?.why && h("p", { class: "soft small" }, c.rule.why)),
         h("section", { class: "card quiet" }, h("h2", {}, "What could not be seen"), list(c.coverage.gaps)))),
   ];
@@ -279,7 +282,7 @@ async function activityView(_, query) {
   const get = (k) => query.get(k) || "";
   const tab = get("tab") || "actions", offset = Number(get("offset")) || 0;
   const go = (changes) => {
-    const next = { tab: tab === "actions" ? "" : tab, q: get("q"), status: get("status"), verdict: get("verdict"), kind: get("kind"), project: get("project"), offset: "", ...changes };
+    const next = { tab: tab === "actions" ? "" : tab, q: get("q"), status: get("status"), verdict: get("verdict"), kind: get("kind"), project: get("project"), party: get("party"), offset: "", ...changes };
     location.hash = link(["activity"], Object.fromEntries(Object.entries(next).filter(([, v]) => v && v !== "0")));
   };
   const top = heading("Activity", "Everything the agent did, whether or not a rule matched.",
@@ -294,11 +297,11 @@ async function activityView(_, query) {
       : empty("No sessions imported."), sessions.length > 200 && h("p", { class: "soft small" }, `The 200 most recent of ${num(sessions.length)}.`)];
   }
   const wanted = new URLSearchParams({ limit: "100", offset: String(offset) });
-  for (const k of ["q", "status", "verdict", "kind", "project"]) if (get(k)) wanted.set(k, get(k));
+  for (const k of ["q", "status", "verdict", "kind", "project", "party"]) if (get(k)) wanted.set(k, get(k));
   const found = await api("/actions?" + wanted);
   const pick = (name, key, options) => h("label", { class: "pick" }, h("span", { class: "sr" }, name), h("select", { class: get(key) ? "set" : "", onchange: (e) => go({ [key]: e.target.value }) },
     [["", `Any ${name.toLowerCase()}`], ...Object.entries(options)].map(([v, x]) => h("option", { value: v, selected: v === get(key) }, x))));
-  const filtered = ["q", "status", "verdict", "kind", "project"].some(get);
+  const filtered = ["q", "status", "verdict", "kind", "project", "party"].some(get);
   const groups = [];
   for (const a of found.items) {
     const name = a.ts ? day(a.ts) : "Time unknown";
@@ -310,7 +313,7 @@ async function activityView(_, query) {
       h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Search"), h("input", { name: "q", value: get("q"), type: "search", maxlength: "200", placeholder: "Search commands, files, addresses and tools" })),
       pick("Type", "kind", ACTION), pick("Status", "status", STATUS), pick("Verdict", "verdict", { flagged: "Matched a rule", ...VERDICT }), h("button", { type: "submit" }, "Search"),
       filtered && h("a", { class: "small", href: "#/activity" }, "Clear")),
-    h("p", { class: "soft small" }, plural(found.total, "action"), get("project") && [" in ", project(get("project"))], found.total > 100 && `, ${num(offset + 1)} to ${num(Math.min(offset + 100, found.total))} shown`),
+    h("p", { class: "soft small" }, plural(found.total, "action"), get("project") && [" in ", project(get("project"))], get("party") && [" with ", h("b", { dir: "auto" }, get("party").replace(/^(host|mcp):/, ""))], found.total > 100 && `, ${num(offset + 1)} to ${num(Math.min(offset + 100, found.total))} shown`),
     found.items.length ? groups.map((g) => h("section", { class: "card flush" }, h("header", {}, h("h2", {}, g.name)), g.items.map((a) => actionItem(a)))) : empty("No actions match."),
     h("div", { class: "pager" }, offset > 0 && h("button", { type: "button", onclick: () => go({ offset: String(Math.max(0, offset - 100)) }) }, "Newer"),
       offset + 100 < found.total && h("button", { type: "button", onclick: () => go({ offset: String(offset + 100) }) }, "Older")),
@@ -349,39 +352,83 @@ async function sessionView([id]) {
   ];
 }
 
-// --- destinations ----------------------------------------------------------------------------------
-const LADDER = Object.keys(STAGE);
-const isLocal = (host) => /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|\[)/.test(host) || !host.includes(".") || host.endsWith(".internal");
+// --- third parties ---------------------------------------------------------------------------------
+const GROUPS = {
+  suspicious: ["Suspicious", "The address has a warning sign. Any contact opens a case."],
+  rejected: ["Not allowed", "You said no. Any contact opens a case. Nothing is blocked."],
+  unfamiliar: ["Unknown", "Not in the built-in list. A case opens when information was sent or code was downloaded."],
+  known: ["Known, not approved", "A well-known company. A case opens when information was sent."],
+  approved: ["Approved", "Shown without a case, unless one command names a secret and sends."],
+};
+const VIA = { command: "commands", script: "scripts", web: "web requests", mcp: "MCP", browser: "the browser" };
+const byWay = (x) => Object.keys(x.via).map((v) => VIA[v]).join(", ") || "Network record only";
+const groupTag = (x) => h("span", { class: "group " + x.group }, GROUPS[x.group][0]);
 
-async function destinationsView(_, query) {
-  const items = await api("/destinations");
-  const view = query.get("show") || "outside", q = (query.get("q") || "").toLowerCase();
-  const hosts = new Map();
-  for (const d of items) {
-    const x = hosts.get(d.host) || { host: d.host, known: d.known, unnamed: d.unnamed, stage: d.stage, last_ts: d.last_ts, uses: 0, projects: new Set(), by: new Set(), links: {} };
-    if (LADDER.indexOf(d.stage) > LADDER.indexOf(x.stage)) x.stage = d.stage;
-    if ((d.last_ts || "") > (x.last_ts || "")) x.last_ts = d.last_ts;
-    x.uses += Object.values(d.statuses).reduce((a, b) => a + b, 0) + d.observed;
-    x.projects.add(projectName(d.project));
-    [...Object.keys(d.images), ...Object.keys(d.tools)].forEach((t) => x.by.add(t));
-    for (const [k, n] of Object.entries(d.links)) x.links[k] = (x.links[k] || 0) + n;
-    hosts.set(d.host, x);
-  }
-  const all = [...hosts.values()].sort((a, b) => LADDER.indexOf(b.stage) - LADDER.indexOf(a.stage) || b.uses - a.uses);
-  const kinds = { outside: (x) => !x.known && !isLocal(x.host), known: (x) => x.known && !isLocal(x.host), local: (x) => isLocal(x.host), all: () => true };
-  const found = all.filter((x) => kinds[view]?.(x) && x.host.includes(q));
-  const go = (changes) => { location.hash = link(["destinations"], Object.fromEntries(Object.entries({ show: view, q, ...changes }).filter(([, v]) => v))); };
+function thirdParty(x, decide) {
+  const asked = ["sent", "code", "used", "read"].filter((f) => x.flows[f]);
+  const choice = (value, name) => h("button", { type: "button", "aria-pressed": String(x.decided_by === "you" && x.group === value), "aria-label": `${name}: ${x.name}`,
+    onclick: guard(() => decide({ [x.key]: x.decided_by === "you" && x.group === value ? null : value })) }, name);
+  return h("li", { class: "card party " + x.group },
+    h("div", { class: "top" }, h("div", { class: "who" }, h("h2", { dir: "auto" }, x.name), h("span", { class: "soft small" }, x.category || (x.key.startsWith("mcp:") ? "MCP server" : "Web address"))), groupTag(x)),
+    x.signals.length > 0 && h("p", { class: "signal small" }, x.signals.join(". ") + "."),
+    h("ul", { class: "plain asked" }, asked.length ? asked.map((f) => h("li", { class: "flow-" + f }, icon(FLOW[f][1]), h("span", {}, FLOW[f][0]), h("b", {}, num(x.flows[f]))))
+      : h("li", {}, icon("none"), h("span", {}, x.refused ? "Stopped before it ran" : x.observed ? "Seen in network records" : FLOW.named[0]))),
+    h("dl", { class: "facts small" }, fact("Through", byWay(x)),
+      fact(x.projects.length === 1 ? "Project" : `${num(x.projects.length)} projects`, [...new Set(x.projects.map((p) => projectName(p.project)))].slice(0, 3).join(", ") + (x.projects.length > 3 ? " and more" : "")),
+      fact("Last", h("span", { title: when(x.last_ts) }, ago(x.last_ts)))),
+    x.hosts.length > 0 && h("details", { class: "small" }, h("summary", {}, `${num(x.host_count)} ${x.host_count === 1 ? "address" : "addresses"}`),
+      h("ul", { class: "plain addresses" }, x.hosts.slice(0, 30).map((d) => h("li", {}, raw(d.host), h("span", { class: "soft" }, FLOW[d.flow][0], d.observed > 0 && ", connection observed")))),
+      x.host_count > 30 && h("p", { class: "soft" }, `The 30 most used of ${num(x.host_count)}.`)),
+    h("div", { class: "foot" },
+      h("div", { class: "segments", role: "group", "aria-label": `Decision about ${x.name}` }, choice("approved", "Approve"), choice("rejected", "Not allowed")),
+      h("span", { class: "links small" }, x.case_id && h("a", { href: link(["cases", x.case_id]) }, "Case"), x.actions > 0 && h("a", { href: link(["activity"], { party: x.key }) }, plural(x.actions, "action")))));
+}
+
+// The first visit: one list to go through, so that everyday services do not each open a case.
+function firstReview(items, decide) {
+  const boxes = items.map((x) => [x, h("input", { type: "checkbox", id: "ok-" + x.key })]);
+  const button = h("button", { type: "button", class: "main" });
+  const label = () => { const n = boxes.filter(([, b]) => b.checked).length; button.textContent = n ? `Approve ${num(n)} and finish` : "Finish without approving"; };
+  boxes.forEach(([, b]) => b.addEventListener("change", label));
+  button.addEventListener("click", guard(() => decide(Object.fromEntries(boxes.filter(([, b]) => b.checked).map(([x]) => [x.key, "approved"])), true)));
+  label();
+  return h("section", { class: "card first" }, h("header", {}, h("div", {}, h("h2", {}, "Which of these do you use on purpose?"),
+    h("p", { class: "soft" }, "Your agents sent information here, downloaded code from here, or used it in a way the record does not show. Tick the services you approve. After you finish, the others open a case when information is sent there."))),
+  h("ul", { class: "plain picks" }, boxes.map(([x, box]) => h("li", {}, h("label", {}, box, h("span", {}, h("b", { dir: "auto" }, x.name), h("span", { class: "small soft" },
+    `${FLOW[x.flow][0]}, ${plural(x.actions, "action")}, ${plural(x.projects.length, "project")}`)))))),
+  h("div", { class: "row" }, button, h("button", { type: "button", onclick: () => { const all = boxes.some(([, b]) => !b.checked); boxes.forEach(([, b]) => { b.checked = all; }); label(); } }, "Tick all or none")));
+}
+
+async function partiesView(_, query) {
+  const data = await api("/third-parties"), items = data.items;
+  const view = query.get("show") || "", q = (query.get("q") || "").toLowerCase();
+  const order = Object.keys(GROUPS);
+  const go = (changes) => { location.hash = link(["third-parties"], Object.fromEntries(Object.entries({ show: view, q, ...changes }).filter(([, v]) => v))); };
+  const decide = async (decisions, finish = false) => {
+    await api("/third-parties/decisions", { method: "POST", body: { decisions, finish } });
+    await render();
+    refreshFrame().catch(() => {});
+    say("Saved. The cases were updated.");
+  };
+  const has = (x) => !q || x.name.toLowerCase().includes(q) || x.hosts.some((d) => d.host.includes(q));
+  const found = items.filter((x) => (!view || x.group === view) && has(x)).sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+  // Reading a page is the everyday case, so those stay in a list below the cards.
+  const isMinor = (x) => (x.group === "known" || x.group === "unfamiliar") && (x.flow === "read" || x.flow === "named") || (x.group === "suspicious" && x.flow === "named");
+  const main = found.filter((x) => !isMinor(x)), minor = found.filter(isMinor);
+  const first = data.reviewed ? [] : items.filter((x) => x.waiting && x.group !== "suspicious");
   return [
-    heading("Destinations", "A host named in a command is not a connection. Only network or process telemetry can show one, and it never shows what was sent."),
+    heading("Third parties", "Services, addresses and MCP servers that your agents dealt with. This is what the agents asked for: it does not prove a connection, and the content is never visible."),
+    first.length > 0 && !view && !q && firstReview(first, decide),
     items.length > 0 && h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); go({ q: e.target.elements.q.value }); } },
-      segments("Hosts", [["outside", "Not on your list"], ["known", "On your list"], ["local", "Local network"], ["all", "All"]].map(([k, name]) => [k, name, all.filter(kinds[k]).length]), view, (v) => go({ show: v })),
-      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Find a host"), h("input", { name: "q", type: "search", value: q, placeholder: "Find a host" }))),
-    found.length ? h("section", { class: "card flush" }, h("ul", { class: "plain destinations" }, found.slice(0, 300).map((x) => h("li", {},
-      h("div", { class: "what" }, raw(x.host, "b"), h("span", { class: "small soft", dir: "auto" }, [...x.projects].slice(0, 3).join(", "), x.unnamed && ". Not the name the program asked for")),
-      h("div", { class: "ladder" }, h("span", { class: "rungs", "aria-hidden": "true" }, LADDER.map((r, i) => h("i", { class: i <= LADDER.indexOf(x.stage) ? "on" : "" }))), h("span", { class: "small" }, STAGE[x.stage]),
-        Object.keys(x.links).length > 0 && h("span", { class: "small soft" }, linkText(x.links))),
-      h("span", { class: "small soft by" }, [...x.by].slice(0, 4).join(", ")), h("span", { class: "value" }, plural(x.uses, "time")), h("time", { class: "small soft", title: when(x.last_ts) }, ago(x.last_ts))))))
-      : empty(items.length ? "No hosts match." : "No destinations recorded."),
+      segments("Group", [["", "All", items.length], ...order.map((g) => [g, GROUPS[g][0], items.filter((x) => x.group === g).length])], view, (v) => go({ show: v })),
+      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Find a service or address"), h("input", { name: "q", type: "search", value: q, placeholder: "Find a service or address" }))),
+    view && h("p", { class: "soft" }, GROUPS[view]?.[1]),
+    main.length > 0 && h("ul", { class: "plain parties" }, main.slice(0, 120).map((x) => thirdParty(x, decide))),
+    minor.length > 0 && h("details", { class: "card flush minor", open: Boolean(q) || !main.length }, h("summary", {}, h("h2", {}, "Only read or named"), h("span", { class: "soft small" }, `${num(minor.length)}, no case`)),
+      h("ul", { class: "plain readonly" }, minor.slice(0, 400).map((x) => h("li", {}, h("a", { href: link(["activity"], { party: x.key }) }, h("b", { dir: "auto" }, x.name), h("span", { class: "small soft" }, FLOW[x.flow][0]),
+        h("span", { class: "small soft by" }, byWay(x)), h("span", { class: "value" }, plural(x.actions, "action")), h("time", { class: "small soft", title: when(x.last_ts) }, ago(x.last_ts))))))),
+    !found.length && empty(items.length ? "Nothing matches." : "No third parties recorded."),
+    data.left_out > 0 && h("p", { class: "soft small" }, `Not listed: ${plural(data.left_out, "name")} of this computer, the local network and reserved example domains.`),
   ];
 }
 
@@ -443,7 +490,7 @@ async function coverageView() {
 }
 
 // --- search ----------------------------------------------------------------------------------------
-const PAGES = [["", "Overview", "overview"], ["cases", "Cases", "cases"], ["activity", "Activity", "activity"], ["destinations", "Destinations", "destinations"], ["policy", "Policy", "policy"], ["coverage", "Coverage", "coverage"]];
+const PAGES = [["", "Overview", "overview"], ["cases", "Cases", "cases"], ["activity", "Activity", "activity"], ["third-parties", "Third parties", "parties"], ["policy", "Policy", "policy"], ["coverage", "Coverage", "coverage"]];
 
 function openSearch() {
   const dialog = $("palette");
@@ -487,7 +534,7 @@ function openSearch() {
 }
 
 // --- routing ---------------------------------------------------------------------------------------
-const VIEWS = { "": overviewView, cases: casesView, activity: activityView, destinations: destinationsView, policy: policyView, coverage: coverageView };
+const VIEWS = { "": overviewView, cases: casesView, activity: activityView, "third-parties": partiesView, policy: policyView, coverage: coverageView };
 let current = 0;
 
 function guard(work) {

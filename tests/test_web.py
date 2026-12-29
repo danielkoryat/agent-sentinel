@@ -15,6 +15,8 @@ READS = [
     "actions",
     "sessions",
     "destinations",
+    "third-parties",
+    "third-parties?days=7",
     "coverage",
     "permissions",
     "policy",

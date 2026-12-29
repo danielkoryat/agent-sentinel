@@ -1,8 +1,8 @@
 """SQLite storage.
 
 `events`, `findings`, `network`, `processes` and `permissions` hold imported observations. `actions`,
-`links` and `cases` are derived and rebuilt on every analysis, so a late or repeated import gives the
-same result as an import in order. `feedback` belongs to the user and is never rebuilt.
+`contacts`, `links` and `cases` are derived and rebuilt on every analysis, so a late or repeated import gives the
+same result as an import in order. `feedback` and `decisions` belong to the user and are never rebuilt.
 """
 
 from __future__ import annotations
@@ -53,6 +53,13 @@ CREATE TABLE feedback(case_id TEXT PRIMARY KEY, disposition TEXT NOT NULL, note 
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
+# `contacts` is derived from the actions. `decisions` belongs to the user, like `feedback`.
+_ADDED = """
+CREATE TABLE IF NOT EXISTS contacts(action_id TEXT NOT NULL, party TEXT NOT NULL, host TEXT, flow TEXT NOT NULL, via TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS contacts_party ON contacts(party, action_id);
+CREATE TABLE IF NOT EXISTS decisions(party TEXT PRIMARY KEY, decision TEXT NOT NULL, updated_at TEXT NOT NULL);
+"""
+
 OBSERVATION_TABLES = ("events", "findings", "network", "processes")
 
 
@@ -77,6 +84,8 @@ class Store:
             )
         if version == 0:
             self.db.executescript(f"BEGIN; {_SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
+        # Added after version 2; an existing database gets them without a new scan.
+        self.db.executescript(_ADDED)
         # Every imported event looks for other versions of itself.
         self.db.execute("CREATE INDEX IF NOT EXISTS events_id ON events(event_id)")
 
@@ -143,6 +152,8 @@ class Store:
                     "links",
                     "cases",
                     "feedback",
+                    "contacts",
+                    "decisions",
                     "imports",
                     "sources",
                     "permissions",

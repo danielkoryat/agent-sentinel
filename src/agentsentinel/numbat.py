@@ -26,7 +26,8 @@ from pathlib import Path
 
 from .config import Settings
 from .redact import MASK, clean, visible
-from .shell import facts, parse
+from .services import script_contacts, visited
+from .shell import NO_FACTS, facts, parse
 from .store import Store
 from .textutil import fmt_ts, ident, norm_ts, now_ts, parse_ts
 
@@ -36,7 +37,7 @@ _URL = f"https://github.com/perplexityai/numbat/releases/download/v{VERSION}/num
 _ZIP_SHA256 = "a0880db223f78b0822dadad395c2e451cc7ed3bd32898ea5aaab243e7a092675"
 
 WORKERS = 6  # Numbat processes at a time
-READER = 2  # increase when stored rows change, so that unchanged files are read again
+READER = 3  # increase when stored rows change, so that unchanged files are read again
 COMMAND_LIMIT, EXCERPT_LIMIT, PATH_LIMIT = 2000, 240, 1000
 REQUEST_TYPES = {
     "command.exec": "command",
@@ -422,6 +423,10 @@ def event_row(record: dict, hashes: LineHashes) -> dict:
         command = None  # a malformed call. It stays visible as a call of its tool.
     dialect = "powershell" if tool == "PowerShell" else "bash"
     known = facts(command, dialect) if command else None
+    if known and (script := script_contacts(parse(command, dialect).masked, [c["text"] for c in known["commands"]])):
+        known["script"] = script
+    elif known is None and record.get("mcp_server") and (hosts := visited(tool_input)):
+        known = {**NO_FACTS, "visited": hosts}
     prompt = record.get("content") or record.get("content_preview") if event_type == "prompt.user" else None
     masked = truncated = False
     texts = {}
@@ -457,7 +462,7 @@ def event_row(record: dict, hashes: LineHashes) -> dict:
         "mcp_tool": _short(record.get("mcp_tool")),
         "constraint_text": read_only_wording(prompt),
         "facts": json.dumps(known) if known else None,
-        "command_hash": known["hash"] if known else None,
+        "command_hash": known.get("hash") if known else None,
         "outcome": outcome,
         "outcome_basis": basis,
         "masked": int(masked),

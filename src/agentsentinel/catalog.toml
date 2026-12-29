@@ -1,0 +1,418 @@
+# Well-known services, so that a host or an MCP server gets the name of the company behind it.
+# "Known" means recognised. It does not mean safe: anyone can receive data through GitHub or Slack.
+#
+# hosts      host patterns (`*.x.com` also covers x.com)
+# mcp        patterns for MCP server names
+# mcp_tools  patterns for tool names, for servers that are named by an id
+
+# Hosts where anybody can get an address of their own. Each address counts as its own third party.
+shared = [
+  "*.github.io", "*.gitlab.io", "*.vercel.app", "*.netlify.app", "*.pages.dev", "*.workers.dev", "*.r2.dev",
+  "*.herokuapp.com", "*.onrender.com", "*.fly.dev", "*.railway.app", "*.web.app", "*.firebaseapp.com", "*.run.app",
+  "*.azurewebsites.net", "*.blob.core.windows.net", "*.cloudfront.net", "*.s3.amazonaws.com", "*.s3.*.amazonaws.com",
+  "*.execute-api.*.amazonaws.com", "*.lambda-url.*.on.aws", "*.elb.amazonaws.com", "*.compute.amazonaws.com",
+  "*.supabase.co", "*.hf.space", "*.streamlit.app", "*.replit.app", "*.repl.co", "*.glitch.me", "*.surge.sh",
+  "*.blogspot.com", "*.wordpress.com", "*.notion.site", "*.webflow.io", "*.duckdns.org", "*.nip.io", "*.sslip.io",
+]
+
+# Services made to receive data from anywhere, or to open a computer to the internet. All have honest uses.
+[[risky]]
+why = "Collects any request sent to it"
+hosts = [
+  "webhook.site", "*.webhook.site", "requestbin.com", "*.requestbin.com", "requestbin.net", "*.requestbin.net",
+  "*.pipedream.net", "*.m.pipedream.net", "requestcatcher.com", "*.requestcatcher.com", "beeceptor.com", "*.beeceptor.com",
+  "hookbin.com", "*.interact.sh", "*.oast.pro", "*.oast.live", "*.oast.site", "*.oast.online", "*.oast.fun", "*.oast.me",
+  "*.burpcollaborator.net", "*.oastify.com", "*.dnslog.cn", "canarytokens.com", "*.canarytokens.com", "ntfy.sh",
+]
+[[risky]]
+why = "Public paste or file drop"
+hosts = [
+  "pastebin.com", "paste.ee", "hastebin.com", "dpaste.com", "dpaste.org", "paste.rs", "ix.io", "sprunge.us", "termbin.com",
+  "rentry.co", "privatebin.net", "ghostbin.com", "transfer.sh", "file.io", "0x0.st", "bashupload.com", "temp.sh", "oshi.at",
+  "gofile.io", "*.gofile.io", "anonfiles.com", "catbox.moe", "*.catbox.moe", "tmpfiles.org", "wetransfer.com", "uguu.se",
+]
+[[risky]]
+why = "Tunnel to somebody's computer"
+hosts = [
+  "*.ngrok.io", "*.ngrok.app", "*.ngrok.dev", "*.ngrok-free.app", "*.ngrok-free.dev", "*.trycloudflare.com", "*.loca.lt",
+  "*.localtunnel.me", "*.serveo.net", "*.localhost.run", "*.lhr.life", "*.tunnelmole.net", "*.bore.pub", "bore.pub",
+  "*.devtunnels.ms", "*.pinggy.link", "*.zrok.io",
+]
+[[risky]]
+why = "Hides the real address"
+hosts = ["bit.ly", "tinyurl.com", "t.ly", "is.gd", "cutt.ly", "rb.gy", "shorturl.at", "rebrand.ly", "*.onion"]
+
+[[service]]
+id = "anthropic"
+name = "Anthropic"
+category = "AI"
+hosts = ["*.anthropic.com", "*.claude.ai", "*.claude.com", "*.claudeusercontent.com"]
+mcp = ["claude-artifacts", "claude_ai_Claude_*"]
+[[service]]
+id = "openai"
+name = "OpenAI"
+category = "AI"
+hosts = ["*.openai.com", "*.chatgpt.com"]
+[[service]]
+id = "google"
+name = "Google"
+category = "Cloud"
+hosts = ["*.google.com", "*.googleapis.com", "*.googleusercontent.com", "*.gstatic.com", "*.google.dev", "*.gmail.com", "*.goo.gle", "*.withgoogle.com", "8.8.8.8", "8.8.4.4"]
+mcp = ["*gmail*", "*google*", "*gcloud*"]
+[[service]]
+id = "youtube"
+name = "YouTube"
+category = "Media"
+hosts = ["*.youtube.com", "youtu.be", "*.ytimg.com"]
+[[service]]
+id = "cohere"
+name = "Cohere"
+category = "AI"
+hosts = ["*.cohere.com", "*.cohere.ai"]
+[[service]]
+id = "huggingface"
+name = "Hugging Face"
+category = "AI"
+hosts = ["*.huggingface.co", "*.hf.co"]
+mcp = ["*huggingface*", "*hugging_face*"]
+[[service]]
+id = "nvidia"
+name = "NVIDIA"
+category = "AI"
+hosts = ["*.nvidia.com"]
+[[service]]
+id = "mistral"
+name = "Mistral AI"
+category = "AI"
+hosts = ["*.mistral.ai"]
+[[service]]
+id = "groq"
+name = "Groq"
+category = "AI"
+hosts = ["*.groq.com"]
+[[service]]
+id = "openrouter"
+name = "OpenRouter"
+category = "AI"
+hosts = ["*.openrouter.ai"]
+[[service]]
+id = "perplexity"
+name = "Perplexity"
+category = "AI"
+hosts = ["*.perplexity.ai"]
+[[service]]
+id = "pinecone"
+name = "Pinecone"
+category = "Data"
+hosts = ["*.pinecone.io"]
+mcp = ["*pinecone*"]
+[[service]]
+id = "arize"
+name = "Arize"
+category = "Monitoring"
+hosts = ["*.arize.com"]
+[[service]]
+id = "github"
+name = "GitHub"
+category = "Code"
+hosts = ["*.github.com", "*.githubusercontent.com", "*.ghcr.io", "*.github.dev", "*.githubassets.com", "*.github.ai"]
+mcp = ["*github*"]
+[[service]]
+id = "gitlab"
+name = "GitLab"
+category = "Code"
+hosts = ["*.gitlab.com"]
+mcp = ["*gitlab*"]
+[[service]]
+id = "atlassian"
+name = "Atlassian"
+category = "Work"
+hosts = ["*.atlassian.net", "*.atlassian.com", "*.bitbucket.org", "*.jira.com", "*.statuspage.io"]
+mcp = ["*atlassian*", "*jira*", "*confluence*"]
+mcp_tools = ["*jira*", "*confluence*"]
+[[service]]
+id = "aws"
+name = "Amazon Web Services"
+category = "Cloud"
+hosts = ["*.amazonaws.com", "*.aws.amazon.com", "*.awsstatic.com", "*.aws.dev", "*.amazoncognito.com"]
+mcp = ["*aws*"]
+[[service]]
+id = "amazon"
+name = "Amazon"
+category = "Shopping"
+hosts = ["*.amazon.com"]
+[[service]]
+id = "microsoft"
+name = "Microsoft"
+category = "Cloud"
+hosts = ["*.microsoft.com", "*.azure.com", "*.windows.net", "*.microsoftonline.com", "*.live.com", "*.office.com", "*.office365.com", "*.visualstudio.com", "*.sharepoint.com", "*.windows.com", "*.bing.com", "aka.ms"]
+mcp = ["*azure*", "*microsoft*", "*ms365*"]
+[[service]]
+id = "linkedin"
+name = "LinkedIn"
+category = "Social"
+hosts = ["*.linkedin.com"]
+[[service]]
+id = "cloudflare"
+name = "Cloudflare"
+category = "Cloud"
+hosts = ["*.cloudflare.com", "*.cloudflare-dns.com", "1.1.1.1", "1.0.0.1"]
+mcp = ["*cloudflare*"]
+[[service]]
+id = "oracle"
+name = "Oracle"
+category = "Cloud"
+hosts = ["*.oracle.com", "*.oraclecloud.com"]
+[[service]]
+id = "digitalocean"
+name = "DigitalOcean"
+category = "Cloud"
+hosts = ["*.digitalocean.com"]
+[[service]]
+id = "vercel"
+name = "Vercel"
+category = "Cloud"
+hosts = ["*.vercel.com", "*.nextjs.org"]
+mcp = ["*vercel*"]
+[[service]]
+id = "netlify"
+name = "Netlify"
+category = "Cloud"
+hosts = ["*.netlify.com"]
+mcp = ["*netlify*"]
+[[service]]
+id = "supabase"
+name = "Supabase"
+category = "Data"
+hosts = ["*.supabase.com"]
+mcp = ["*supabase*"]
+[[service]]
+id = "expo"
+name = "Expo"
+category = "Cloud"
+hosts = ["*.expo.dev"]
+[[service]]
+id = "mongodb"
+name = "MongoDB"
+category = "Data"
+hosts = ["*.mongodb.com", "*.mongodb.net"]
+mcp = ["*mongodb*"]
+[[service]]
+id = "snowflake"
+name = "Snowflake"
+category = "Data"
+hosts = ["*.snowflake.com", "*.snowflakecomputing.com"]
+[[service]]
+id = "elastic"
+name = "Elastic"
+category = "Data"
+hosts = ["*.elastic.co"]
+[[service]]
+id = "datadog"
+name = "Datadog"
+category = "Monitoring"
+hosts = ["*.datadoghq.com", "*.datadoghq.eu"]
+mcp = ["*datadog*"]
+[[service]]
+id = "sentry"
+name = "Sentry"
+category = "Monitoring"
+hosts = ["*.sentry.io"]
+mcp = ["*sentry*"]
+[[service]]
+id = "grafana"
+name = "Grafana"
+category = "Monitoring"
+hosts = ["*.grafana.com", "*.grafana.net"]
+mcp = ["*grafana*"]
+[[service]]
+id = "slack"
+name = "Slack"
+category = "Messaging"
+hosts = ["*.slack.com"]
+mcp = ["*slack*"]
+[[service]]
+id = "discord"
+name = "Discord"
+category = "Messaging"
+hosts = ["*.discord.com", "*.discordapp.com"]
+mcp = ["*discord*"]
+[[service]]
+id = "telegram"
+name = "Telegram"
+category = "Messaging"
+hosts = ["*.telegram.org", "t.me"]
+mcp = ["*telegram*"]
+[[service]]
+id = "twilio"
+name = "Twilio"
+category = "Messaging"
+hosts = ["*.twilio.com", "*.sendgrid.com", "*.sendgrid.net"]
+[[service]]
+id = "notion"
+name = "Notion"
+category = "Work"
+hosts = ["*.notion.so", "*.notion.com"]
+mcp = ["*notion*"]
+[[service]]
+id = "linear"
+name = "Linear"
+category = "Work"
+hosts = ["*.linear.app"]
+mcp = ["*linear*"]
+[[service]]
+id = "asana"
+name = "Asana"
+category = "Work"
+hosts = ["*.asana.com"]
+mcp = ["*asana*"]
+[[service]]
+id = "monday"
+name = "monday.com"
+category = "Work"
+hosts = ["*.monday.com"]
+mcp = ["*monday*"]
+[[service]]
+id = "clickup"
+name = "ClickUp"
+category = "Work"
+hosts = ["*.clickup.com"]
+mcp = ["*clickup*"]
+[[service]]
+id = "figma"
+name = "Figma"
+category = "Work"
+hosts = ["*.figma.com"]
+mcp = ["*figma*"]
+[[service]]
+id = "canva"
+name = "Canva"
+category = "Work"
+hosts = ["*.canva.com"]
+mcp = ["*canva*"]
+[[service]]
+id = "hubspot"
+name = "HubSpot"
+category = "Work"
+hosts = ["*.hubspot.com", "*.hubapi.com"]
+mcp = ["*hubspot*"]
+[[service]]
+id = "intercom"
+name = "Intercom"
+category = "Work"
+hosts = ["*.intercom.io", "*.intercom.com"]
+mcp = ["*intercom*"]
+[[service]]
+id = "box"
+name = "Box"
+category = "Files"
+hosts = ["*.box.com"]
+mcp = ["claude_ai_Box", "box"]
+[[service]]
+id = "dropbox"
+name = "Dropbox"
+category = "Files"
+hosts = ["*.dropbox.com", "*.dropboxapi.com", "*.dropboxusercontent.com"]
+mcp = ["*dropbox*"]
+[[service]]
+id = "stripe"
+name = "Stripe"
+category = "Payments"
+hosts = ["*.stripe.com"]
+mcp = ["*stripe*"]
+[[service]]
+id = "paypal"
+name = "PayPal"
+category = "Payments"
+hosts = ["*.paypal.com"]
+mcp = ["*paypal*"]
+[[service]]
+id = "auth0"
+name = "Auth0"
+category = "Sign-in"
+hosts = ["*.auth0.com"]
+[[service]]
+id = "okta"
+name = "Okta"
+category = "Sign-in"
+hosts = ["*.okta.com"]
+[[service]]
+id = "npm"
+name = "npm"
+category = "Packages"
+hosts = ["*.npmjs.org", "*.npmjs.com", "*.yarnpkg.com"]
+[[service]]
+id = "pypi"
+name = "PyPI"
+category = "Packages"
+hosts = ["*.pypi.org", "*.pythonhosted.org"]
+[[service]]
+id = "docker"
+name = "Docker"
+category = "Packages"
+hosts = ["*.docker.com", "*.docker.io"]
+[[service]]
+id = "crates"
+name = "crates.io"
+category = "Packages"
+hosts = ["*.crates.io", "*.rust-lang.org"]
+[[service]]
+id = "nuget"
+name = "NuGet"
+category = "Packages"
+hosts = ["*.nuget.org"]
+[[service]]
+id = "cdn"
+name = "Public code CDNs"
+category = "Packages"
+hosts = ["*.jsdelivr.net", "*.unpkg.com", "*.cdnjs.com", "*.esm.sh"]
+[[service]]
+id = "astral"
+name = "Astral"
+category = "Packages"
+hosts = ["*.astral.sh"]
+[[service]]
+id = "python"
+name = "Python"
+category = "Documentation"
+hosts = ["*.python.org", "*.readthedocs.io"]
+[[service]]
+id = "mozilla"
+name = "Mozilla"
+category = "Documentation"
+hosts = ["*.mozilla.org"]
+[[service]]
+id = "stackoverflow"
+name = "Stack Exchange"
+category = "Documentation"
+hosts = ["*.stackoverflow.com", "*.stackexchange.com"]
+[[service]]
+id = "wikipedia"
+name = "Wikipedia"
+category = "Documentation"
+hosts = ["*.wikipedia.org", "*.wikimedia.org"]
+[[service]]
+id = "arxiv"
+name = "arXiv"
+category = "Documentation"
+hosts = ["*.arxiv.org"]
+[[service]]
+id = "reddit"
+name = "Reddit"
+category = "Social"
+hosts = ["*.reddit.com"]
+[[service]]
+id = "medium"
+name = "Medium"
+category = "Social"
+hosts = ["*.medium.com"]
+[[service]]
+id = "x"
+name = "X"
+category = "Social"
+hosts = ["*.x.com", "*.twitter.com"]
+[[service]]
+id = "meta"
+name = "Meta"
+category = "Social"
+hosts = ["*.facebook.com", "*.instagram.com", "*.whatsapp.com"]

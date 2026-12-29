@@ -8,6 +8,8 @@ from collections import defaultdict
 
 from .numbat import REQUEST_TYPES, RESULT_TYPES
 from .policy import Policy
+from .services import contacts, mcp_owners
+from .shell import NO_FACTS
 from .store import Store
 from .textutil import host_of, outside_project
 
@@ -25,9 +27,6 @@ STATUS = {
 }
 RAN = {"started", "completed", "failed"}
 _CERTAINTY = ["ok", "error", "background", "interrupted", "refused"]
-
-
-_NO_FACTS = {"commands": [], "implied": [], "names": [], "partial": False}
 
 
 def named_hosts(store: Store) -> dict[str, set[str]]:
@@ -58,13 +57,19 @@ def build(store: Store, policy: Policy) -> tuple[list[dict], dict]:
             groups[(*key, e["command_hash"] or e["command"])].append(e)
             if e["call_id"]:
                 request_calls.add((e["agent"], e["call_id"]))
-    actions = [_action(key, group, results, projects, policy) for key, group in groups.items()]
+    owners = mcp_owners({(e["mcp_server"], e["mcp_tool"]) for e in events if e["mcp_server"]})
+    actions = [_action(key, group, results, projects, policy, owners) for key, group in groups.items()]
     actions.sort(key=lambda a: (a["ts"] or "", a["id"]))
     orphans = [e["key"] for call, found in results.items() if call not in request_calls for e in found]
     return actions, {"orphan_results": orphans, "session_projects": projects}
 
 
-def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy: Policy) -> dict:
+def _is_sensitive(decision) -> bool:
+    found = decision.rules + decision.overridden
+    return any(r.rule.effect != "allow" and "sensitive_read" in r.rule.tags for r in found)
+
+
+def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy: Policy, owners: dict) -> dict:
     first = group[0]
     found = results.get((first["agent"], first["call_id"]), []) if first["call_id"] else []
     # Later results supersede earlier ones: a background command can report more than once. A refusal
@@ -82,7 +87,7 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
     else:
         contradiction = bool(ran) and len(ran) < len(found)
     status = STATUS[final["outcome"]] if final else "proposed"
-    parsed = json.loads(first["facts"]) if first["facts"] else _NO_FACTS
+    parsed = json.loads(first["facts"]) if first["facts"] else NO_FACTS
     command = first["command"]
     project = projects.get(first["session_id"]) or first["project"]
     kind = REQUEST_TYPES[first["event_type"]]
@@ -100,6 +105,8 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
         ]
     elif first["url"] and (host := host_of(first["url"])):
         hosts = [{"host": host, "stage": "requested"}]
+    elif visited := parsed.get("visited"):
+        hosts = [{"host": h, "stage": "requested"} for h in visited]
     if first["file_path"]:
         paths = [(first["file_path"], outside_project(first["file_path"], project))]
     facts = {
@@ -114,10 +121,16 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
         "mcp_server": first["mcp_server"],
     }
     decision = policy.decide(facts)
-    sensitive = any(
-        r.rule.effect != "allow" and "sensitive_read" in r.rule.tags for r in decision.rules + decision.overridden
-    )
-    return {
+    sensitive = _is_sensitive(decision)
+
+    def names_secret(part: dict) -> bool:
+        if not sensitive or not part["paths"]:
+            return False
+        paths = [(p, outside_project(p, project)) for p in part["paths"]]
+        alone = {**facts, "commands": [{**part, "paths": paths}], "paths": paths, "hosts": part["hosts"]}
+        return _is_sensitive(policy.decide(alone))
+
+    doc = {
         "id": "act-" + hashlib.sha256("\0".join(map(str, key)).encode()).hexdigest()[:16],
         "ts": first["ts"],
         "ended_ts": final["ts"] if final else None,
@@ -150,3 +163,5 @@ def _action(key: tuple, group: list[dict], results: dict, projects: dict, policy
         "result_events": [e["key"] for e in found],
         "event_ids": sorted({e["event_id"] for e in group}),
     }
+    doc["contacts"] = contacts(doc, parsed, owners, names_secret)
+    return doc
