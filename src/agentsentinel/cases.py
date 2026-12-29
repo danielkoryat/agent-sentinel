@@ -9,7 +9,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from .actions import RAN
 from .policy import Policy
@@ -55,6 +55,7 @@ def _case(kind: str, key: tuple, actions: list[dict], all_network: list[str] | N
         "last_ts": times[-1] if times else None,
         "count": len(actions),
         "action_ids": [a["id"] for a in actions[-MAX_LISTED:]],
+        "outcomes": dict(Counter(a["status"] for a in actions)),  # of all of them, not only those listed
         "sessions": sorted({a["session_id"] for a in actions if a["session_id"]}),
         "project": actions[-1]["project"] if actions else None,
         "network": [],

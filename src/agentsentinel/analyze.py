@@ -331,7 +331,7 @@ def coverage(store: Store, settings: Settings, now: str | None = None) -> dict:
             )
     gaps += _freshness(store, settings, latest, now or now_ts())
     if not net["records"]:
-        gaps.append("No network telemetry. Hosts below were named or requested by the agent, not observed.")
+        gaps.append("No network telemetry. Hosts were named or requested by the agent, not observed.")
     if not procs["records"]:
         gaps.append("No process telemetry. Actions of child processes are not visible.")
     if orphan_count:
@@ -390,6 +390,48 @@ def briefing(store: Store, settings: Settings, days: float = 1, now: str | None 
         "new_destinations": fresh,
         "coverage": coverage(store, settings, now),
         "permissions": permissions.summary(permission_review(store)),
+    }
+
+
+def overview(store: Store, settings: Settings, days: float) -> dict:
+    """What the charts of the first screen show, counted by the database. Times are grouped by local day, or by
+    hour for a short period."""
+    now = now_ts()
+    since = shift(now, -days * 86400)
+    hourly = days <= 2
+    bucket = "strftime('%Y-%m-%dT%H:00', ts, 'localtime')" if hourly else "date(ts, 'localtime')"
+    flagged = "SUM(verdict IN ('deny', 'ask', 'conflict'))"
+    cases = [c for c in list_cases(store, since=since) if c["disposition"] in ("open", "confirmed")]
+    return {
+        "simulated": settings.simulated,
+        "from": since,
+        "to": now,
+        "hourly": hourly,
+        "totals": store.one(
+            f"SELECT COUNT(*) AS actions, COUNT(DISTINCT session_id) AS sessions, COALESCE({flagged}, 0) AS flagged,"
+            " COALESCE(SUM(status = 'refused'), 0) AS refused FROM actions WHERE ts >= ?",
+            (since,),
+        ),
+        "series": store.rows(
+            f"SELECT {bucket} AS at, COUNT(*) AS actions, {flagged} AS flagged, SUM(status = 'refused') AS refused"
+            " FROM actions WHERE ts >= ? GROUP BY 1 ORDER BY 1",
+            (since,),
+        ),
+        "kinds": store.rows(
+            "SELECT kind, COUNT(*) AS actions FROM actions WHERE ts >= ? GROUP BY kind ORDER BY 2 DESC", (since,)
+        ),
+        "projects": store.rows(
+            f"SELECT project, COUNT(*) AS actions, COUNT(DISTINCT session_id) AS sessions, {flagged} AS flagged"
+            " FROM actions WHERE ts >= ? GROUP BY lower(project) ORDER BY 2 DESC LIMIT 12",
+            (since,),
+        ),
+        "rules": store.rows(
+            "SELECT json_extract(r.value, '$.id') AS id, COUNT(*) AS actions, SUM(a.status = 'refused') AS refused,"
+            " MAX(a.ts) AS last_ts FROM actions a, json_each(a.doc, '$.policy.rules') r WHERE a.ts >= ? GROUP BY 1"
+            " ORDER BY 2 DESC",
+            (since,),
+        ),
+        "cases": cases,
     }
 
 

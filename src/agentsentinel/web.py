@@ -26,6 +26,7 @@ from .policy import PolicyError
 HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+        "font-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -91,6 +92,10 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
     @api.get("/briefing")
     def briefing(days: Annotated[float, Query(gt=0, le=365)] = 1):
         return engine.briefing(days)
+
+    @api.get("/overview")
+    def overview(days: Annotated[float, Query(gt=0, le=365)] = 30):
+        return engine.overview(days)
 
     @api.get("/cases")
     def cases(state: str | None = None):

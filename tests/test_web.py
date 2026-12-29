@@ -1,13 +1,25 @@
 """The local web API: who may call it, and what it refuses."""
 
 import pytest
+from conftest import NOW_TS
 from fastapi.testclient import TestClient
 
 from agentsentinel import demo
 from agentsentinel.web import create_app
 
 TOKEN = "test-token"
-READS = ["status", "briefing", "cases", "actions", "sessions", "destinations", "coverage", "permissions", "policy"]
+READS = [
+    "status",
+    "briefing",
+    "cases",
+    "actions",
+    "sessions",
+    "destinations",
+    "coverage",
+    "permissions",
+    "policy",
+    "overview",
+]
 
 
 @pytest.fixture
@@ -86,6 +98,21 @@ def test_evidence_and_timeline(web):
     )
     kinds = [x["type"] for x in web.get(f"/api/v1/sessions/{session['id']}/timeline").json()]
     assert kinds[0] == "prompt" and "action" in kinds
+
+
+def test_overview_counts_what_the_other_views_list(web, monkeypatch):
+    monkeypatch.setattr("agentsentinel.analyze.now_ts", lambda: NOW_TS)
+    found = web.get("/api/v1/overview?days=30").json()
+    totals = found["totals"]
+    for query, name in (("", "actions"), ("&verdict=flagged", "flagged"), ("&status=refused", "refused")):
+        assert web.get(f"/api/v1/actions?limit=1{query}").json()["total"] == totals[name] > 0, name
+    for part in ("actions", "flagged", "refused"):
+        assert sum(p[part] for p in found["series"]) == totals[part]
+    assert sum(k["actions"] for k in found["kinds"]) == totals["actions"]
+    assert {c["id"] for c in found["cases"]} == {c["id"] for c in web.get("/api/v1/cases?state=open").json()}
+    assert all(sum(c["outcomes"].values()) == c["count"] for c in found["cases"])
+    hours = web.get("/api/v1/overview?days=1").json()
+    assert hours["hourly"] and all(p["at"].endswith(":00") for p in hours["series"])
 
 
 def test_an_internal_error_is_not_reported_as_not_found(engine, monkeypatch):

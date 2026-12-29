@@ -21,6 +21,8 @@ uv run agentsentinel demo           # opens the web UI on invented sessions
 
 The demo uses its own data directory, `data/demo`. Every view says that the data is simulated.
 
+![The first screen with the simulated data: cases by severity, and a map from project to finding to outcome](docs/overview.png)
+
 ## Use it on your own sessions
 
 ```powershell
@@ -87,3 +89,4 @@ uv run python scripts/record_fixture.py   # after changing the demo or the Numba
 Tests that need the Numbat binary, Chrome or Edge are skipped when it is missing.
 
 Licensed under Apache-2.0. Numbat is a separate program by Perplexity AI, also Apache-2.0.
+The web UI includes the Hanken Grotesk font under the [SIL Open Font License](src/agentsentinel/static/fonts/OFL.txt).

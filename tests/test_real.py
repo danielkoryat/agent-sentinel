@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 import pytest
-from conftest import FIXTURE, REAL_ENV, call, ingest, real_numbat, record, result
+from conftest import FIXTURE, NOW_TS, REAL_ENV, call, ingest, real_numbat, record, result
 from typer.testing import CliRunner
 
 from agentsentinel import cli
@@ -133,8 +133,9 @@ HOSTILE = '<img src=x onerror="document.title=`owned`"><script>document.title="o
 
 
 @pytest.fixture
-def page(engine):
+def page(engine, monkeypatch):
     """The UI in the installed Chrome or Edge, over data that tries to break out."""
+    monkeypatch.setattr("agentsentinel.analyze.now_ts", lambda: NOW_TS)  # the period of the recorded demo
     sync = pytest.importorskip("playwright.sync_api")
     import uvicorn
 
@@ -207,6 +208,42 @@ def test_user_interface(page, engine):
         assert "could not be loaded" not in page.locator("h1").inner_text(), route
         assert page.title() != "owned"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), route
+
+    # The risk map leads to a case.
+    page.goto(page.root + "#/?days=30")
+    page.locator(".flow .node").first.wait_for()
+    assert page.locator(".wires .wire").count() >= 2 and page.locator(".columns .column").count() >= 28
+    assert page.locator(".wires .wire").first.get_attribute("href").startswith("#/cases/case-")
+
+    # Search from the keyboard, with text that tries to break out.
+    page.keyboard.press("Control+k")
+    page.get_by_role("searchbox", name="Search", exact=True).fill("<img")
+    page.locator("#found a", has_text="Session hostile").wait_for()
+    assert page.locator("#palette img").count() == 0
+    page.keyboard.press("Escape")
+    assert not page.locator("#palette").is_visible()
+    page.keyboard.press("Control+k")
+    page.get_by_role("searchbox", name="Search", exact=True).fill("<img")
+    page.locator("#found a", has_text="Session hostile").wait_for()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    page.wait_for_function("!document.querySelector('#palette').open")
+    assert page.url != page.root + "#/?days=30"
+
+    # The chosen theme outlives a reload.
+    page.get_by_role("button", name="Switch between light and dark").click()
+    chosen = page.evaluate("document.documentElement.dataset.theme")
+    page.reload()
+    page.wait_for_selector("main h1")
+    assert chosen in ("light", "dark") and page.evaluate("document.documentElement.dataset.theme") == chosen
+
+    # Phone size.
+    page.set_viewport_size({"width": 390, "height": 844})
+    for route in routes:
+        page.goto(page.root + route)
+        page.wait_for_load_state("networkidle")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), route
+    page.set_viewport_size({"width": 1280, "height": 720})
 
     # Review a case, using the keyboard for the evidence link.
     page.goto(page.root + f"#/cases/{push}")

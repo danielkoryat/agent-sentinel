@@ -100,6 +100,11 @@ class Engine:
         return analyze.briefing(self.store, self.settings, days)
 
     @locked
+    def overview(self, days: float = 30) -> dict:
+        """Counts for the charts of the first screen."""
+        return analyze.overview(self.store, self.settings, days)
+
+    @locked
     def cases(self, state: str | None = None) -> list[dict]:
         return analyze.list_cases(self.store, state)
 
@@ -128,6 +133,9 @@ class Engine:
             if value:
                 where.append(f"{column} = ?")
                 args.append(value)
+        if verdict == "flagged":  # any rule matched
+            where[-1] = "verdict IN ('deny', 'ask', 'conflict')"
+            args.pop()
         if q:
             needle = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             fields = ("command", "file_path", "url", "tool", "mcp", "project")

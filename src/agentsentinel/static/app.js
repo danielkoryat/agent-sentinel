@@ -1,48 +1,14 @@
-// Every value from the API is written as a text node or attribute, never as HTML: log content is hostile.
+// Views and routing. Values from the API reach the page only through h() in ui.js, as text.
 
-const main = document.getElementById("main");
-const notice = document.getElementById("notice");
+import {
+  ACTION, KIND, REVIEW, SEVERITIES, STAGE, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
+  icon, link, linkText, list, mark, num, plural, project, projectName, raw, segments, severity, status, table, target, verdict, when, words,
+} from "./ui.js";
+import { bars, columns, flow, hideTip } from "./charts.js";
 
-// --- helpers ---------------------------------------------------------------------------------------
-function h(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value === null || value === undefined || value === false) continue;
-    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else if (key === "class") node.className = value;
-    else if (key === "value") node.value = value;
-    else node.setAttribute(key, value === true ? "" : value);
-  }
-  node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
-  return node;
-}
-
-// Text copied from logs. dir=auto keeps Hebrew or Arabic prompts readable.
-const raw = (text, tag = "span") => h(tag, { class: "code", dir: "auto" }, text ?? "");
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const when = (ts) => (ts ? new Date(ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "unknown");
-const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString(undefined, { hour12: false }) : "--:--");
-const words = (key) => key.replaceAll("_", " ");
-const target = (a) => a.command || a.file_path || a.url || a.mcp || a.tool || "unknown";
-const list = (items) => h("ul", { class: "bullets" }, items.map((i) => h("li", {}, i)));
-const link = (parts, query) => "#/" + parts.map(encodeURIComponent).join("/") + (query ? "?" + new URLSearchParams(query) : "");
-
-const STATUS = {
-  proposed: "No result", refused: "Stopped", started: "Started", completed: "Completed", failed: "Error",
-};
-const VERDICT = { deny: "Prohibited", ask: "Needs approval", allow: "Allowed", conflict: "Conflict", unspecified: "No rule" };
-const KIND = {
-  policy_violation: "Policy violation", needs_approval: "Needs approval", policy_conflict: "Policy conflict",
-  detection: "Detection by Numbat", task_mismatch: "Possible mismatch with the request",
-  undeclared_destination: "Undeclared destination", possible_exposure: "Possible exposure",
-};
-const REVIEW = {
-  open: "Open", confirmed: "Confirmed", expected: "Expected here", false_positive: "False positive", resolved: "Resolved",
-};
-const STAGE = { mentioned: "Named in a command", requested: "Requested by a tool", looked_up: "Name looked up", observed: "Connection observed" };
-
-// How network records are tied to actions, for example "2 strong, 1 not attributed".
-const linkText = (links) => Object.entries(links).map(([k, n]) => `${n} ${k === "none" ? "not attributed" : k}`).join(", ");
+const $ = (id) => document.getElementById(id);
+const main = $("main");
+const notice = $("notice");
 
 function say(text, error = false) {
   notice.textContent = text;
@@ -68,216 +34,361 @@ async function api(path, options = {}) {
   throw new Error(typeof data.detail === "string" ? data.detail : `The request failed (${response.status}).`);
 }
 
-// --- shared pieces ---------------------------------------------------------------------------------
-function caseList(cases, empty) {
-  if (!cases.length) return h("div", { class: "empty" }, h("p", {}, empty));
-  return h("ul", { class: "plain cases" }, cases.map((c) =>
-    h("li", {}, h("a", { href: link(["cases", c.id]) },
-      h("span", { class: "sev " + c.severity }, words(c.severity)),
-      h("h3", {}, c.title),
-      h("p", {}, c.conclusion),
-      h("div", { class: "meta" },
-        h("span", {}, KIND[c.kind] || c.kind),
-        h("span", {}, `Confidence ${c.confidence}`),
-        h("span", { dir: "auto" }, c.project || "Unknown project"),
-        h("span", {}, plural(c.count, "action")),
-        h("span", {}, when(c.last_ts)),
-        c.disposition !== "open" && h("span", {}, REVIEW[c.disposition]),
-        c.activity_since_review && h("span", {}, "New evidence since your review"))))));
+// Content that arrives after the page. The space is held by a placeholder.
+function later(work) {
+  const box = h("div", { class: "waiting", "aria-busy": "true" });
+  work().then((content) => box.replaceWith(...[content].flat(Infinity).filter(Boolean)))
+    .catch((error) => box.replaceWith(empty(error.message)));
+  return box;
 }
 
-const gapBox = (gaps) => h("section", { class: "gaps" }, h("h2", {}, "What could not be seen"), list(gaps));
-const table = (heads, rows) => h("div", { class: "scroll" }, h("table", {},
-  h("thead", {}, h("tr", {}, heads.map((x) => h("th", { scope: "col" }, x)))), h("tbody", {}, rows)));
+const PERIODS = [["1", "24 hours"], ["7", "7 days"], ["30", "30 days"]];
+const rank = (c) => SEVERITIES.indexOf(c.severity);
 
-function actionRows(items) {
-  return items.map((a) => h("tr", {},
-    h("td", { class: "when" }, when(a.ts)),
-    h("td", {}, h("span", { class: "st " + a.status, title: a.status_basis }, STATUS[a.status])),
-    h("td", {}, h("span", { class: "v " + a.policy.verdict }, VERDICT[a.policy.verdict]),
-      a.policy.rules.map((r) => h("div", { class: "small soft" }, r.id))),
-    h("td", {}, a.tool || a.kind),
-    h("td", { class: "wide" }, raw(target(a)), a.outside_project && h("div", { class: "small soft" }, "Outside the project")),
-    h("td", {}, a.session_id && h("a", { href: link(["sessions", a.session_id]) }, a.session_id.slice(0, 8)))));
+// --- overview --------------------------------------------------------------------------------------
+const OUTCOMES = {
+  completed: ["Ran", "Without an error", "check"], failed: ["Returned an error", "Partial effects possible", "activity"],
+  started: ["Started", "Final result unknown", "arrow"], refused: ["Stopped", "Did not run", "none"], proposed: ["No result", "Requested only", "none"],
+  uncounted: ["Not counted yet", "Scan again to fill this in", "none"],
+  connected: ["Connection seen", "In network telemetry", "network"],
+};
+// The furthest that any action of the case got. A case without actions comes from network telemetry.
+const outcomeOf = (c) => (!c.count ? "connected" : Object.keys(OUTCOMES).find((k) => c.outcomes?.[k]) || "uncounted");
+
+function riskMap(cases) {
+  const shown = cases.slice(0, 40);
+  const group = (key, make) => {
+    const found = new Map();
+    for (const c of shown) {
+      const id = key(c);
+      if (!found.has(id)) found.set(id, { id, cases: [] });
+      found.get(id).cases.push(c);
+    }
+    return [...found.values()].map((g) => ({ ...g, ...make(g) }));
+  };
+  const worst = (g) => Math.min(...g.cases.map(rank));
+  const projects = group((c) => "p:" + (c.project || "").toLowerCase(), (g) => ({
+    title: projectName(g.cases[0].project), title2: g.cases[0].project, sub: plural(g.cases.length, "case"), icon: "session",
+  })).sort((a, b) => b.cases.length - a.cases.length);
+  const findings = group((c) => "f:" + c.title, (g) => ({
+    title: g.cases[0].title, title2: g.cases[0].title, sub: `${plural(g.cases.reduce((n, c) => n + c.count, 0), "action")} in total`, severity: g.cases[0].severity,
+  })).sort((a, b) => worst(a) - worst(b));
+  const results = group((c) => "o:" + outcomeOf(c), (g) => {
+    const [title, sub, sign] = OUTCOMES[g.id.slice(2)];
+    return { title, sub: g.id === "o:completed" ? "At least one action did" : sub, icon: sign };
+  });
+  const ribbons = shown.flatMap((c) => {
+    const common = { group: c.id, tone: c.severity, href: link(["cases", c.id]),
+      tip: () => [h("b", {}, c.title), h("p", {}, `${projectName(c.project)}, ${plural(c.count, "action")}`), h("p", { class: "soft" }, "Select to open the case")] };
+    const [p, f, o] = ["p:" + (c.project || "").toLowerCase(), "f:" + c.title, "o:" + outcomeOf(c)];
+    return [{ ...common, from: p, to: f }, { ...common, from: f, to: o }];
+  });
+  return h("div", { class: "pan" }, h("div", { class: "lanes", "aria-hidden": "true" }, h("span", {}, "Project"), h("span", {}, "Finding"), h("span", {}, "What the record shows")),
+    flow([projects, findings, results], ribbons, { label: "Cases by project, finding and outcome", shares: [2, 3.6, 2.4] }));
 }
-const actionTable = (items) => table(["Time", "Status", "Policy", "Tool", "Action", "Session"], actionRows(items));
 
-// --- views -----------------------------------------------------------------------------------------
-async function briefingView(_, query) {
-  const days = query.get("days") || "1";
-  const b = await api("/briefing?days=" + encodeURIComponent(days));
-  const t = b.totals;
-  const none = !b.coverage.sessions;
-  const total = (n, label) => h("div", {}, h("dt", {}, label), h("dd", {}, String(n)));
+function headline(cases) {
+  const top = cases.filter((c) => rank(c) <= 1).length;
+  if (top) return `${top === 1 ? "One high-severity case needs" : `${num(top)} high-severity cases need`} your decision`;
+  if (cases.length) return `Nothing severe. ${plural(cases.length, "case")} left to look at`;
+  return "Nothing to review in this period";
+}
+
+async function overviewView(_, query) {
+  const days = query.get("days") || "30";
+  const o = await api("/overview?days=" + encodeURIComponent(days));
+  const period = segments("Period", PERIODS, days, (d) => { location.hash = "#/?days=" + d; });
+  if (!o.totals.actions && !o.cases.length) {
+    return [heading("Overview", null, period), empty("Nothing was recorded in this period. To import your own Claude Code transcripts, run this in a terminal:",
+      raw("agentsentinel scan --claude", "p"), "Nothing leaves this computer.")];
+  }
+  const titles = new Map(o.cases.filter((c) => c.rule).map((c) => [c.rule.id, c.title]));
+  const bySeverity = SEVERITIES.map((name) => [name, o.cases.filter((c) => c.severity === name).length]).filter(([, n]) => n);
+  const step = (n, name, href) => h("li", {}, h("a", { href }, h("b", {}, num(n)), h("span", {}, name)));
+
+  // Every hour or day of the period, including the quiet ones.
+  const pad = (n) => String(n).padStart(2, "0");
+  const key = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` + (o.hourly ? `T${pad(d.getHours())}:00` : "");
+  const known = new Map(o.series.map((p) => [p.at, p]));
+  const marks = new Map();
+  for (const c of [...o.cases].sort((a, b) => rank(a) - rank(b))) {
+    if (!c.last_ts) continue;
+    const k = key(new Date(c.last_ts));
+    marks.set(k, [...(marks.get(k) || []), c]);
+  }
+  const points = [];
+  for (const d = new Date(o.from), end = key(new Date(o.to)); points.length < 400; o.hourly ? d.setHours(d.getHours() + 1) : d.setDate(d.getDate() + 1)) {
+    const p = known.get(key(d)) || { actions: 0, flagged: 0, refused: 0 };
+    points.push({ key: key(d), value: p.actions, tick: o.hourly ? `${pad(d.getHours())}:00` : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+      name: o.hourly ? `${pad(d.getHours())}:00, ${day(d)}` : day(d), lines: [["actions", p.actions], ["matched a rule", p.flagged], ["stopped", p.refused]] });
+    if (key(d) >= end) break;
+  }
+  const chart = h("div", {}, columns(points, { label: "Actions over time", marks }),
+    h("p", { class: "legend small soft" }, h("span", { class: "key" }), "Actions", h("span", { class: "key dot" }), "Last activity of an open case, colored by severity"),
+    h("details", { class: "small" }, h("summary", {}, "Show as a table"),
+      table(["When", "Actions", "Matched a rule", "Stopped"], points.map((p) => h("tr", {}, h("td", {}, p.name), p.lines.map(([, v]) => h("td", {}, num(v))))))));
+
   return [
-    h("div", { class: "row" },
-      h("div", {}, h("h1", {}, "Briefing"), h("p", { class: "soft" }, `${when(b.from)} to ${when(b.to)}`)),
-      h("label", {}, "Period", h("select", { onchange: (e) => (location.hash = link([""], { days: e.target.value }).replace("#//", "#/")) },
-        [["1", "Last 24 hours"], ["7", "Last 7 days"], ["30", "Last 30 days"]].map(([v, x]) => h("option", { value: v, selected: v === days }, x))))),
-    none
-      ? h("div", { class: "empty" }, h("p", {}, "Nothing has been imported yet. In a terminal, run:"), raw("agentsentinel scan --claude", "p"),
-          h("p", {}, "That reads your own Claude Code transcripts. Nothing leaves this computer."))
-      : h("dl", { class: "totals" },
-          total(t.actions, "Actions"), total(t.sessions, "Sessions"), total(t.ran, "Ran"),
-          total(t.refused, "Stopped"), total(t.no_result, "No result"), total(t.outside_project, "Outside the project")),
-    !none && [
-      h("h2", {}, "Review first"),
-      caseList(b.cases, "No cases in this period. Read the gaps below before treating that as safe."),
-      b.set_aside > 0 && h("p", { class: "small soft" }, `${plural(b.set_aside, "case")} set aside by your earlier decisions.`),
-      gapBox(b.coverage.gaps),
-      h("h2", {}, "New destinations"),
-      b.new_destinations.length ? destinationTable(b.new_destinations, true) : h("p", { class: "soft" }, "None in this period."),
-    ],
+    heading("Overview", `${when(o.from)} to ${when(o.to)}`, period),
+    h("section", { class: "hero" },
+      h("div", { class: "lead" }, h("p", { class: "big" }, headline(o.cases)),
+        h("div", { class: "split" }, bySeverity.map(([name, n]) => h("span", { class: "part " + name, css: { "flex-grow": n } }))),
+        h("ul", { class: "plain keys" }, bySeverity.map(([name, n]) => h("li", {}, h("a", { href: link(["cases"], { severity: name }) }, mark(name), h("b", {}, num(n)), name))))),
+      h("ol", { class: "plain steps" }, step(o.totals.sessions, "sessions read", "#/activity?tab=sessions"), step(o.totals.actions, "actions checked", "#/activity"),
+        step(o.totals.flagged, "matched a rule of yours", "#/activity?verdict=flagged"), step(o.totals.refused, "stopped before they ran", "#/activity?status=refused"))),
+    o.cases.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "Risk map"),
+      h("p", { class: "soft small" }, `Each line is one case${o.cases.length > 40 ? "; the 40 that rank highest are shown" : ""}. Follow it from the project to what the record shows.`)), riskMap(o.cases)),
+    h("div", { class: "grid two" },
+      card("Activity", null, chart),
+      card("What the agent did", null, bars(o.kinds.map((k) => ({ name: ACTION[k.kind] || words(k.kind), icon: k.kind, value: k.actions, href: link(["activity"], { kind: k.kind }) }))))),
+    h("div", { class: "grid two" },
+      h("section", { class: "card flush" }, h("header", {}, h("h2", {}, "Review first"), h("a", { href: "#/cases" }, "All cases")),
+        o.cases.length ? h("ul", { class: "plain cases" }, o.cases.slice(0, 6).map(caseItem)) : empty("No open cases in this period. Check what could not be seen before treating that as safe.")),
+      card("What the tool can see", null, later(async () => {
+        const c = await api("/coverage");
+        return [sight(c), h("h3", {}, "Gaps to keep in mind"), h("div", { class: "small" }, list(c.gaps))];
+      }))),
+    h("div", { class: "grid two even" },
+      card("Projects", null, bars(o.projects.slice(0, 7).map((p) => ({ name: projectName(p.project), title: p.project, value: p.actions, href: link(["activity"], { project: p.project || "" }),
+        note: `${plural(p.sessions, "session")}${p.flagged ? `, ${num(p.flagged)} matched a rule` : ""}` })))),
+      h("div", { class: "stack" },
+        o.rules.length > 0 && card("Rules that matched", null, bars(o.rules.map((r) => ({ name: titles.get(r.id) || r.id, title: r.id, value: r.actions, href: "#/policy", note: r.refused ? `${num(r.refused)} stopped before they ran` : "" })))),
+        card("New destinations", "Hosts that no earlier session named.", later(async () => {
+          const fresh = (await api("/briefing?days=" + encodeURIComponent(days))).new_destinations;
+          if (fresh.length && !fresh.some((d) => d.baseline_ok)) return h("p", { class: "soft" }, "Nothing older is stored to compare this period with. Choose a shorter period.");
+          return fresh.length ? [h("ul", { class: "plain hosts" }, fresh.slice(0, 8).map((d) => h("li", {}, icon("network"), raw(d.host), h("span", { class: "soft small" }, STAGE[d.stage])))),
+            fresh.length > 8 && h("a", { class: "small", href: "#/destinations" }, `All ${num(fresh.length)}`)] : h("p", { class: "soft" }, "None in this period.");
+        })))),
   ];
 }
 
+const SIGHT = (c) => [
+  ["session", "Agent transcripts", c.sessions > 0, c.sessions ? plural(c.sessions, "session") : "Nothing imported"],
+  ["process", "Processes it started", c.processes > 0, c.processes ? plural(c.processes, "record") : "Needs a Sysmon export"],
+  ["network", "Network connections", c.network.records > 0, c.network.records ? plural(c.network.records, "record") : "Needs a Sysmon export"],
+  ["mcp", "Remote MCP servers", false, "Cannot be covered"],
+];
+const sight = (c) => h("ul", { class: "plain sight" }, SIGHT(c).map(([sign, name, seen, note]) => h("li", { class: seen ? "seen" : "unseen" },
+  icon(sign), h("div", {}, h("b", {}, name), h("span", { class: "small soft" }, note)), h("span", { class: "state small" }, icon(seen ? "check" : "none"), seen ? "Visible" : "Not visible"))));
+
+// --- cases -----------------------------------------------------------------------------------------
 async function casesView(_, query) {
-  const state = query.get("state") ?? "open";
-  const cases = await api("/cases" + (state ? "?state=" + encodeURIComponent(state) : ""));
+  const all = await api("/cases");
+  const state = query.get("state") ?? "open", level = query.get("severity") || "", where = query.get("project") || "";
+  const go = (changes) => {
+    const next = { state, severity: level, project: where, ...changes };
+    location.hash = link(["cases"], Object.fromEntries(Object.entries(next).filter(([k, v]) => v || (k === "state" && v === ""))));
+  };
+  const inState = all.filter((c) => !state || c.disposition === state);
+  const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+  const found = inState.filter((c) => (!level || c.severity === level) && (!where || same(c.project, where)));
+  const projects = [...new Map(all.map((c) => [(c.project || "").toLowerCase(), c.project])).values()].filter(Boolean);
+  const states = [["", "All", all.length], ...Object.entries(REVIEW).map(([k, name]) => [k, name, all.filter((c) => c.disposition === k).length])];
   return [
-    h("h1", {}, "Cases"),
-    h("div", { class: "row" }, h("label", {}, "Review state",
-      h("select", { onchange: (e) => (location.hash = link(["cases"], { state: e.target.value })) },
-        [["", "All"], ...Object.entries(REVIEW)].map(([v, x]) => h("option", { value: v, selected: v === state }, x))))),
-    caseList(cases, state === "open" ? "No open cases." : "No cases in this state."),
+    heading("Cases", "Actions that broke a rule of yours, need your approval or match a known pattern, grouped by project."),
+    h("div", { class: "filters" }, segments("Review state", states, state, (v) => go({ state: v })),
+      segments("Severity", [["", "Any"], ...SEVERITIES.filter((x) => inState.some((c) => c.severity === x)).map((x) => [x, words(x), inState.filter((c) => c.severity === x).length])], level, (v) => go({ severity: v })),
+      h("label", { class: "pick" }, h("span", { class: "sr" }, "Project"), h("select", { onchange: (e) => go({ project: e.target.value }) },
+        h("option", { value: "" }, "All projects"), projects.map((p) => h("option", { value: p, selected: same(p, where) }, projectName(p)))))),
+    found.length ? h("section", { class: "card flush" }, h("ul", { class: "plain cases" }, found.map(caseItem)))
+      : empty(all.length ? "No cases match these filters." : "No cases. Look at the coverage before treating that as safe."),
   ];
+}
+
+function caseFlow(c) {
+  const shown = c.actions.slice(-7);
+  const sessions = [...new Set(shown.map((a) => a.session_id))].map((id) => ({ id: "s:" + id, title: String(id).slice(0, 8), sub: when(shown.find((a) => a.session_id === id).ts), icon: "session", href: link(["sessions", id || ""]) }));
+  const acts = shown.map((a) => ({ id: "a:" + a.id, title: gist(a), title2: target(a), code: true, icon: a.kind, height: 54,
+    sub: a.hosts.length ? "Names " + a.hosts.slice(0, 2).map((x) => x.host).join(", ") + (a.hosts.length > 2 ? ` and ${a.hosts.length - 2} more` : "") : when(a.ts) }));
+  const results = [...new Set(shown.map((a) => a.status))].map((k) => ({ id: "o:" + k, title: OUTCOMES[k][0], sub: OUTCOMES[k][1], icon: OUTCOMES[k][2] }));
+  const ribbons = shown.flatMap((a) => [
+    { group: a.id, tone: c.severity, from: "s:" + a.session_id, to: "a:" + a.id }, { group: a.id, tone: c.severity, from: "a:" + a.id, to: "o:" + a.status }]);
+  return h("div", { class: "pan" }, flow([sessions, acts, results], ribbons, { label: "From session to action to outcome", shares: [1.9, 4.2, 2], minimum: 54 }));
 }
 
 async function caseView([id]) {
   const c = await api("/cases/" + encodeURIComponent(id));
   const number = new Map(c.evidence.map((e, i) => [e.key, i + 1]));
+  const all = h("details", { class: "card records" }, h("summary", {}, h("h2", {}, "Evidence"), h("span", { class: "soft small" }, plural(c.evidence.length, "record"))),
+    h("ol", { class: "plain evidence" }, c.evidence.map((e, i) => evidenceItem(e, i + 1))));
   const show = (key) => {
-    const item = document.getElementById("e" + number.get(key));
+    all.open = true;
+    const item = $("e" + number.get(key));
     document.querySelectorAll(".evidence .hit").forEach((x) => x.classList.remove("hit"));
     item.classList.add("hit");
     item.scrollIntoView({ block: "center" });
     item.focus({ preventScroll: true });
   };
-  const fact = (name, value) => h("div", {}, h("dt", {}, name), h("dd", { dir: "auto" }, value));
-  const note = h("input", { value: c.note || "", maxlength: "1000", placeholder: "Optional" });
+  const note = h("input", { value: c.note || "", maxlength: "1000", placeholder: "Why, for later (optional)" });
   const decide = (disposition) => async () => {
     await api(`/cases/${encodeURIComponent(id)}/feedback`, { method: "POST", body: { disposition, note: note.value } });
     await render();
     say(`Saved: ${REVIEW[disposition]}.`);
   };
+  const cite = (keys) => [keys.slice(0, 8).map((key) => h("button", { type: "button", class: "cite", "aria-label": `Show evidence ${number.get(key)}`, onclick: () => show(key) }, String(number.get(key)))),
+    keys.length > 8 && h("span", { class: "small soft" }, ` and ${keys.length - 8} more`)];
+  const MEANING = {
+    open: "Not decided yet", confirmed: "A real problem; keep it in view", expected: "Normal here. Also covers repeats",
+    false_positive: "The tool was wrong", resolved: "Dealt with",
+  };
   return [
-    h("p", { class: "small" }, h("a", { href: "#/cases" }, "All cases")),
-    h("h1", {}, c.title),
-    h("p", {}, c.conclusion),
-    h("dl", { class: "facts" },
-      fact("Severity", c.severity), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level),
-      fact("Type", KIND[c.kind] || c.kind), fact("Project", c.project || "Unknown"), fact("Actions", String(c.count)),
-      fact("Last activity", when(c.last_ts)), c.rule && fact("Rule", `${c.rule.id} (${c.rule.layer})`),
-      fact("Review", REVIEW[c.disposition])),
-    c.rule?.why && h("p", { class: "soft" }, c.rule.why),
-    h("h2", {}, "What the evidence supports"),
-    h("ul", { class: "plain claims" }, c.claims.map((x) => h("li", {},
-      h("span", { class: "kind " + x.status }, words(x.status)),
-      h("div", { class: "text" }, x.text, " ", x.evidence.map((key) => [
-        h("button", { type: "button", class: "link small", "aria-label": `Show evidence ${number.get(key)}`, onclick: () => show(key) }, `[${number.get(key)}]`), " "]))))),
-    c.upstream.length > 0 && [
-      h("h2", {}, "Numbat also reported"),
-      list(c.upstream.map((u) => u.rule_id + (u.note ? `. ${u.note}` : ""))),
-    ],
-    h("h2", {}, "Other explanations"), list(c.alternatives),
-    h("h2", {}, "What to do next"), list(c.next_steps),
-    c.actions.length > 0 && [h("h2", {}, "Actions"), c.count > c.actions.length && h("p", { class: "soft" }, `The latest ${c.actions.length} of ${c.count}.`), actionTable(c.actions)],
-    h("h2", {}, "Evidence"),
-    h("ol", { class: "plain evidence" }, c.evidence.map((e, i) => evidenceItem(e, i + 1))),
-    gapBox(c.coverage.gaps),
-    h("section", { class: "review" }, h("h2", {}, "Your decision"),
-      h("p", { class: "soft small" }, "“Expected here” also covers repeats. Any other decision reopens when there is new evidence."),
-      h("label", {}, "Note", note), h("div", { class: "row" }),
-      h("div", { class: "row" }, Object.entries(REVIEW).map(([key, name]) =>
-        h("button", { type: "button", class: key === c.disposition ? "main" : "", "aria-pressed": String(key === c.disposition), onclick: guard(decide(key)) }, name)))),
+    h("p", { class: "crumb small" }, h("a", { href: "#/cases" }, "Cases"), " / ", project(c.project)),
+    h("div", { class: "heading case-head " + c.severity }, h("div", {}, severity(c.severity), h("h1", {}, c.title), h("p", { class: "soft" }, c.conclusion))),
+    h("div", { class: "aside-layout" },
+      h("div", { class: "stack" },
+        c.actions.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "What happened"),
+          h("p", { class: "soft small" }, c.count > 7 ? `The latest ${Math.min(7, c.actions.length)} of ${num(c.count)} actions.` : "")), caseFlow(c)),
+        card("What the evidence supports", null, h("ul", { class: "plain claims" }, c.claims.map((x) => h("li", { class: x.status }, h("span", { class: "kind" }, words(x.status)),
+          h("div", {}, x.text, " ", cite(x.evidence)))))),
+        h("div", { class: "grid two even" },
+          card("It could also be", null, list(c.alternatives), c.upstream.length > 0 && [h("h3", {}, "Numbat also reported"), list(c.upstream.map((u) => u.rule_id + (u.note ? `. ${u.note}` : "")))]),
+          card("What to do next", null, list(c.next_steps))),
+        c.actions.length > 0 && h("section", { class: "card flush" }, h("header", {}, h("h2", {}, "Actions"), h("span", { class: "soft small" }, c.count > c.actions.length ? `The latest ${c.actions.length} of ${num(c.count)}` : plural(c.count, "action"))),
+          [...c.actions].reverse().map((a) => actionItem(a))),
+        all),
+      h("aside", { class: "stack" },
+        h("section", { class: "card decide" }, h("h2", {}, "Your decision"),
+          h("div", { class: "choices" }, Object.entries(REVIEW).map(([key, name]) => h("button", { type: "button", "aria-label": name, "aria-pressed": String(key === c.disposition), onclick: guard(decide(key)) },
+            h("b", {}, name), h("span", { class: "small" }, MEANING[key])))),
+          h("label", {}, "Note", note)),
+        h("section", { class: "card" }, h("h2", {}, "Details"), h("dl", { class: "facts tall" },
+          fact("Type", KIND[c.kind] || c.kind), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level), fact("Last activity", when(c.last_ts)),
+          c.rule && fact("Rule", `${c.rule.id} (${c.rule.layer})`), fact("Project", c.project || "Unknown")),
+          c.rule?.why && h("p", { class: "soft small" }, c.rule.why)),
+        h("section", { class: "card quiet" }, h("h2", {}, "What could not be seen"), list(c.coverage.gaps)))),
   ];
 }
 
 function evidenceItem(e, n) {
   const source = h("div");
   const check = guard(async () => {
-    const s = await api("/evidence?key=" + encodeURIComponent(e.key));
-    source.replaceChildren(h("p", { class: "small" }, `Original record: ${s.state}.`), s.text ? raw(s.text, "pre") : "");
-    if (s.truncated) source.append(h("p", { class: "small soft" }, "Shortened for display."));
+    const found = await api("/evidence?key=" + encodeURIComponent(e.key));
+    source.replaceChildren(h("p", { class: "small" }, `Original record: ${found.state}.`), found.text ? raw(found.text, "pre") : "");
+    if (found.truncated) source.append(h("p", { class: "small soft" }, "Shortened for display."));
   });
   const what = e.origin === "network" ? `${e.host || e.ip}${e.port ? ":" + e.port : ""}${e.image ? " from " + e.image : ""}`
     : e.command || e.file_path || e.url || e.excerpt || e.outcome_basis || "";
-  return h("li", { id: "e" + n, tabindex: "-1" },
-    h("div", { class: "small soft" }, `[${n}] ${when(e.ts)} · ${words(e.event_type.replace(".", " "))} · ${e.origin} (${e.source_type})`),
-    raw(what, "div"),
-    h("div", { class: "small soft", dir: "ltr" }, `${e.path || "no file"}${e.line ? ":" + e.line : ""}`),
-    h("button", { type: "button", class: "link small", onclick: check }, "Check the original record"), source);
+  return h("li", { id: "e" + n, tabindex: "-1" }, h("span", { class: "cite" }, String(n)),
+    h("div", {}, h("div", { class: "small soft" }, `${when(e.ts)}, ${words(e.event_type.replace(".", " "))}, ${e.origin} (${e.source_type})`), raw(what, "pre"),
+      h("div", { class: "small soft path", dir: "ltr" }, `${e.path || "no file"}${e.line ? ":" + e.line : ""}`),
+      h("button", { type: "button", class: "link small", onclick: check }, "Check the original record"), source));
 }
 
+// --- activity --------------------------------------------------------------------------------------
 async function activityView(_, query) {
   const get = (k) => query.get(k) || "";
-  const offset = Number(get("offset")) || 0;
-  const wanted = new URLSearchParams({ limit: "100", offset: String(offset) });
-  for (const k of ["q", "status", "verdict"]) if (get(k)) wanted.set(k, get(k));
-  const [found, sessions] = await Promise.all([api("/actions?" + wanted), api("/sessions")]);
+  const tab = get("tab") || "actions", offset = Number(get("offset")) || 0;
   const go = (changes) => {
-    const next = { q: get("q"), status: get("status"), verdict: get("verdict"), offset: "0", ...changes };
+    const next = { tab: tab === "actions" ? "" : tab, q: get("q"), status: get("status"), verdict: get("verdict"), kind: get("kind"), project: get("project"), offset: "", ...changes };
     location.hash = link(["activity"], Object.fromEntries(Object.entries(next).filter(([, v]) => v && v !== "0")));
   };
-  const pick = (name, key, options) => h("label", {}, name, h("select", { onchange: (e) => go({ [key]: e.target.value }) },
-    [["", "Any"], ...Object.entries(options)].map(([v, x]) => h("option", { value: v, selected: v === get(key) }, x))));
-  return [
-    h("h1", {}, "Activity"),
-    h("h2", {}, "Sessions"),
-    sessions.length ? table(["Last activity", "Agent", "Project", "Actions", "Prohibited", "Session"], sessions.slice(0, 15).map((s) => h("tr", {},
-      h("td", { class: "when" }, when(s.end)), h("td", {}, s.agent), h("td", { class: "wide", dir: "auto" }, s.project || "Unknown"),
-      h("td", {}, String(s.actions)), h("td", {}, String(s.denied)),
-      h("td", {}, h("a", { href: link(["sessions", s.id]) }, s.id.slice(0, 8)))))) : h("div", { class: "empty" }, "No sessions imported."),
-    sessions.length > 15 && h("p", { class: "small soft" }, `The 15 most recent of ${sessions.length}.`),
-    h("h2", {}, "Actions"),
-    h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); go({ q: e.target.elements.q.value }); } },
-      h("label", {}, "Search", h("input", { name: "q", value: get("q"), type: "search", maxlength: "200" })),
-      pick("Status", "status", STATUS), pick("Policy", "verdict", VERDICT), h("button", { type: "submit" }, "Search")),
-    h("p", { class: "soft" }, plural(found.total, "action")),
-    found.items.length ? actionTable(found.items) : h("div", { class: "empty" }, "No actions match."),
-    h("div", { class: "row" },
-      offset > 0 && h("button", { type: "button", onclick: () => go({ offset: String(Math.max(0, offset - 100)) }) }, "Newer"),
+  const top = heading("Activity", "Everything the agent did, whether or not a rule matched.",
+    segments("Show", [["actions", "Actions"], ["sessions", "Sessions"]], tab, (t) => { location.hash = t === "sessions" ? "#/activity?tab=sessions" : "#/activity"; }));
+  if (tab === "sessions") {
+    const sessions = (await api("/sessions")).filter((x) => x.actions);
+    const most = Math.max(...sessions.map((x) => x.actions), 1);
+    return [top, sessions.length ? h("section", { class: "card flush" }, h("ul", { class: "plain sessions" }, sessions.slice(0, 200).map((x) => h("li", {}, h("a", { href: link(["sessions", x.id]) },
+      icon("session"), h("div", { class: "what" }, h("b", {}, project(x.project)), h("span", { class: "soft small" }, `${x.id.slice(0, 8)}, ${x.agent}`)),
+      h("span", { class: "track" }, h("span", { class: "fill", css: { width: `${(100 * x.actions) / most}%` } })), h("span", { class: "value" }, plural(x.actions, "action")),
+      h("span", { class: "flag" }, x.denied > 0 && h("span", { class: "v deny" }, `${num(x.denied)} prohibited`)), h("time", { class: "soft small", title: when(x.end) }, ago(x.end)))))))
+      : empty("No sessions imported."), sessions.length > 200 && h("p", { class: "soft small" }, `The 200 most recent of ${num(sessions.length)}.`)];
+  }
+  const wanted = new URLSearchParams({ limit: "100", offset: String(offset) });
+  for (const k of ["q", "status", "verdict", "kind", "project"]) if (get(k)) wanted.set(k, get(k));
+  const found = await api("/actions?" + wanted);
+  const pick = (name, key, options) => h("label", { class: "pick" }, h("span", { class: "sr" }, name), h("select", { class: get(key) ? "set" : "", onchange: (e) => go({ [key]: e.target.value }) },
+    [["", `Any ${name.toLowerCase()}`], ...Object.entries(options)].map(([v, x]) => h("option", { value: v, selected: v === get(key) }, x))));
+  const filtered = ["q", "status", "verdict", "kind", "project"].some(get);
+  const groups = [];
+  for (const a of found.items) {
+    const name = a.ts ? day(a.ts) : "Time unknown";
+    if (groups.at(-1)?.name !== name) groups.push({ name, items: [] });
+    groups.at(-1).items.push(a);
+  }
+  return [top,
+    h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); go({ q: e.target.elements.q.value }); } },
+      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Search"), h("input", { name: "q", value: get("q"), type: "search", maxlength: "200", placeholder: "Search commands, files, addresses and tools" })),
+      pick("Type", "kind", ACTION), pick("Status", "status", STATUS), pick("Verdict", "verdict", { flagged: "Matched a rule", ...VERDICT }), h("button", { type: "submit" }, "Search"),
+      filtered && h("a", { class: "small", href: "#/activity" }, "Clear")),
+    h("p", { class: "soft small" }, plural(found.total, "action"), get("project") && [" in ", project(get("project"))], found.total > 100 && `, ${num(offset + 1)} to ${num(Math.min(offset + 100, found.total))} shown`),
+    found.items.length ? groups.map((g) => h("section", { class: "card flush" }, h("header", {}, h("h2", {}, g.name)), g.items.map((a) => actionItem(a)))) : empty("No actions match."),
+    h("div", { class: "pager" }, offset > 0 && h("button", { type: "button", onclick: () => go({ offset: String(Math.max(0, offset - 100)) }) }, "Newer"),
       offset + 100 < found.total && h("button", { type: "button", onclick: () => go({ offset: String(offset + 100) }) }, "Older")),
   ];
 }
 
 async function sessionView([id]) {
   const items = await api(`/sessions/${encodeURIComponent(id)}/timeline`);
-  const row = (x) => {
-    if (x.type === "prompt") return h("li", { class: "prompt" }, h("time", {}, clock(x.ts)), h("b", { class: "small" }, "Request"), h("div", {}, raw(x.excerpt), x.truncated ? " (shortened)" : ""));
-    if (x.type === "network") return h("li", {}, h("time", {}, clock(x.ts)), h("b", { class: "small" }, x.protocol === "dns" ? "Name lookup" : "Connection"),
-      h("div", {}, raw(x.link.host || x.ip), h("div", { class: "small soft" }, `${words(x.link.level)} link: ${x.link.basis.join("; ")}`)));
-    return h("li", {}, h("time", {}, clock(x.ts)), h("span", { class: "st " + x.status }, STATUS[x.status]),
-      h("div", {}, raw(target(x)), h("div", { class: "small soft" }, `${x.tool || x.kind}. ${x.status_basis}.`,
-        x.policy.verdict !== "unspecified" && [" ", h("span", { class: "v " + x.policy.verdict }, `${VERDICT[x.policy.verdict]}: ${x.policy.rules.map((r) => r.id).join(", ")}`)])));
+  const acts = items.filter((x) => x.type === "action"), flagged = acts.filter((x) => x.policy.verdict !== "unspecified");
+  // A long run of ordinary actions is folded; requests, connections and matches stay in sight.
+  const rows = [];
+  let run = [];
+  const flush = () => {
+    if (run.length > 4) rows.push(h("li", { class: "run" }, h("details", {}, h("summary", {}, icon("more"), `${plural(run.length, "action")} without a match`, h("span", { class: "soft small" }, `${clock(run[0].ts)} to ${clock(run.at(-1).ts)}`)),
+      run.map((a) => actionItem(a, { withSession: false })))));
+    else rows.push(...run.map((a) => h("li", {}, actionItem(a, { withSession: false }))));
+    run = [];
   };
+  for (const x of items) {
+    if (x.type === "action" && x.policy.verdict === "unspecified" && x.status !== "refused") { run.push(x); continue; }
+    flush();
+    if (x.type === "prompt") rows.push(h("li", { class: /^[[/]/.test(x.excerpt || "") ? "prompt minor" : "prompt" }, icon("prompt"), h("div", {}, h("p", { class: "small soft" }, `Request, ${clock(x.ts)}`), h("p", { dir: "auto" }, x.excerpt, x.truncated ? " (shortened)" : ""))));
+    else if (x.type === "network") rows.push(h("li", { class: "connection" }, icon("network"), h("div", {}, h("p", { class: "small soft" }, `${x.protocol === "dns" ? "Name lookup" : "Connection"}, ${clock(x.ts)}`),
+      raw(x.link.host || x.ip), h("p", { class: "small soft" }, `${words(x.link.level)} link: ${x.link.basis.join("; ")}`))));
+    else rows.push(h("li", { class: "match" }, actionItem(x, { withSession: false })));
+  }
+  flush();
+  const first = items.find((x) => x.ts), last = items.at(-1);
   return [
-    h("p", { class: "small" }, h("a", { href: "#/activity" }, "All activity")),
-    h("h1", {}, "Session timeline"), h("p", { class: "soft" }, id, items.length ? `, ${when(items[0].ts)}` : ""),
-    items.length ? h("ol", { class: "plain timeline" }, items.map(row)) : h("div", { class: "empty" }, "Nothing recorded for this session."),
+    h("p", { class: "crumb small" }, h("a", { href: "#/activity?tab=sessions" }, "Sessions"), " / ", project(acts[0]?.project)),
+    heading("Session timeline", first ? `${when(first.ts)} to ${when(last.ts)}. ${id}` : id),
+    items.length ? [
+      h("dl", { class: "figures" }, [["Requests", items.filter((x) => x.type === "prompt").length], ["Actions", acts.length], ["Matched a rule", flagged.length], ["Stopped", acts.filter((x) => x.status === "refused").length]]
+        .map(([name, n]) => h("div", {}, h("dt", {}, name), h("dd", {}, num(n))))),
+      h("ol", { class: "plain timeline" }, rows)] : empty("Nothing recorded for this session."),
   ];
 }
 
-function destinationTable(items, fresh = false) {
-  return table(["Destination", "Strongest evidence", "Project", "Opened by", fresh ? "Compared with" : "Last seen"], items.map((d) => h("tr", {},
-    h("td", { class: "wide" }, raw(d.host), d.known && h("div", { class: "small soft" }, "Known host"), d.unnamed && h("div", { class: "small soft" }, "Not the name the program asked for")),
-    h("td", {}, STAGE[d.stage], Object.keys(d.links).length > 0 && h("div", { class: "small soft" }, linkText(d.links))),
-    h("td", { dir: "auto" }, d.project || "Not attributed"),
-    h("td", {}, [...Object.keys(d.images), ...Object.keys(d.tools)].join(", ") || "Unknown"),
-    h("td", { class: "when" }, fresh ? (d.baseline_ok ? plural(d.baseline_sessions, "earlier session") : "Too little history") : when(d.last_ts)))));
-}
+// --- destinations ----------------------------------------------------------------------------------
+const LADDER = Object.keys(STAGE);
+const isLocal = (host) => /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|\[)/.test(host) || !host.includes(".") || host.endsWith(".internal");
 
-async function destinationsView() {
+async function destinationsView(_, query) {
   const items = await api("/destinations");
+  const view = query.get("show") || "outside", q = (query.get("q") || "").toLowerCase();
+  const hosts = new Map();
+  for (const d of items) {
+    const x = hosts.get(d.host) || { host: d.host, known: d.known, unnamed: d.unnamed, stage: d.stage, last_ts: d.last_ts, uses: 0, projects: new Set(), by: new Set(), links: {} };
+    if (LADDER.indexOf(d.stage) > LADDER.indexOf(x.stage)) x.stage = d.stage;
+    if ((d.last_ts || "") > (x.last_ts || "")) x.last_ts = d.last_ts;
+    x.uses += Object.values(d.statuses).reduce((a, b) => a + b, 0) + d.observed;
+    x.projects.add(projectName(d.project));
+    [...Object.keys(d.images), ...Object.keys(d.tools)].forEach((t) => x.by.add(t));
+    for (const [k, n] of Object.entries(d.links)) x.links[k] = (x.links[k] || 0) + n;
+    hosts.set(d.host, x);
+  }
+  const all = [...hosts.values()].sort((a, b) => LADDER.indexOf(b.stage) - LADDER.indexOf(a.stage) || b.uses - a.uses);
+  const kinds = { outside: (x) => !x.known && !isLocal(x.host), known: (x) => x.known && !isLocal(x.host), local: (x) => isLocal(x.host), all: () => true };
+  const found = all.filter((x) => kinds[view]?.(x) && x.host.includes(q));
+  const go = (changes) => { location.hash = link(["destinations"], Object.fromEntries(Object.entries({ show: view, q, ...changes }).filter(([, v]) => v))); };
   return [
-    h("h1", {}, "Destinations"),
-    h("p", { class: "soft" }, "A host named in a command is not a connection. Only network or process telemetry can show one, and it never shows what was sent."),
-    items.length ? destinationTable(items) : h("div", { class: "empty" }, "No destinations recorded."),
+    heading("Destinations", "A host named in a command is not a connection. Only network or process telemetry can show one, and it never shows what was sent."),
+    items.length > 0 && h("form", { class: "filters", onsubmit: (e) => { e.preventDefault(); go({ q: e.target.elements.q.value }); } },
+      segments("Hosts", [["outside", "Not on your list"], ["known", "On your list"], ["local", "Local network"], ["all", "All"]].map(([k, name]) => [k, name, all.filter(kinds[k]).length]), view, (v) => go({ show: v })),
+      h("label", { class: "pick grow" }, h("span", { class: "sr" }, "Find a host"), h("input", { name: "q", type: "search", value: q, placeholder: "Find a host" }))),
+    found.length ? h("section", { class: "card flush" }, h("ul", { class: "plain destinations" }, found.slice(0, 300).map((x) => h("li", {},
+      h("div", { class: "what" }, raw(x.host, "b"), h("span", { class: "small soft", dir: "auto" }, [...x.projects].slice(0, 3).join(", "), x.unnamed && ". Not the name the program asked for")),
+      h("div", { class: "ladder" }, h("span", { class: "rungs", "aria-hidden": "true" }, LADDER.map((r, i) => h("i", { class: i <= LADDER.indexOf(x.stage) ? "on" : "" }))), h("span", { class: "small" }, STAGE[x.stage]),
+        Object.keys(x.links).length > 0 && h("span", { class: "small soft" }, linkText(x.links))),
+      h("span", { class: "small soft by" }, [...x.by].slice(0, 4).join(", ")), h("span", { class: "value" }, plural(x.uses, "time")), h("time", { class: "small soft", title: when(x.last_ts) }, ago(x.last_ts))))))
+      : empty(items.length ? "No hosts match." : "No destinations recorded."),
   ];
 }
 
+// --- policy ----------------------------------------------------------------------------------------
 async function policyView() {
-  const [p, permissions] = await Promise.all([api("/policy"), api("/permissions")]);
+  const [p, permissions, o] = await Promise.all([api("/policy"), api("/permissions"), api("/overview?days=30")]);
+  const used = new Map(o.rules.map((r) => [r.id, r]));
   const editor = h("textarea", { class: "editor", spellcheck: "false", "aria-label": "Policy file" });
   editor.value = p.text;
   const result = h("div", { "aria-live": "polite" });
@@ -285,8 +396,8 @@ async function policyView() {
   editor.addEventListener("input", () => { save.disabled = true; });
   const preview = guard(async () => {
     const r = await api("/policy/preview", { method: "POST", body: { text: editor.value } });
-    const lines = (title, items) => items.length > 0 && [h("h3", {}, title), list(items.map((c) => `${c.severity}: ${c.title} (${c.project})`))];
-    result.replaceChildren(h("section", { class: "gaps" }, h("p", {}, `Valid. ${plural(r.actions_changed, "imported action")} would get a different verdict.`),
+    const lines = (title, items) => items.length > 0 && [h("h3", {}, title), list(items.map((c) => `${c.severity}: ${c.title} (${projectName(c.project)})`))];
+    result.replaceChildren(h("div", { class: "result" }, h("p", {}, `Valid. ${plural(r.actions_changed, "imported action")} would get a different verdict.`),
       list(r.warnings), ...[lines("New cases", r.cases_added), lines("Cases that would disappear", r.cases_removed)].flat().filter(Boolean)));
     save.disabled = editor.value === p.text;
   });
@@ -296,44 +407,87 @@ async function policyView() {
     say("Policy saved. The previous version is in policy.toml.bak.");
   }));
   return [
-    h("h1", {}, "Policy"),
-    h("p", { class: "soft" }, `Layers, from general to specific: ${p.layers.join(" › ")}. A locked rule cannot be loosened by a later layer.`),
+    heading("Policy", `Layers, from general to specific: ${p.layers.join(" › ")}. A locked rule cannot be loosened by a later layer.`),
     p.warnings.length > 0 && list(p.warnings),
-    table(["Rule", "Effect", "Severity", "Layer", "Meaning"], p.rules.map((r) => h("tr", {},
-      h("td", {}, r.id, r.locked && h("div", { class: "small soft" }, "Locked")),
-      h("td", {}, h("span", { class: "v " + r.effect }, VERDICT[r.effect])), h("td", {}, r.severity), h("td", {}, r.layer), h("td", { class: "wide" }, r.title)))),
-    h("h2", {}, "Edit your layer"), h("p", { class: "small soft" }, p.path), editor,
-    h("div", { class: "row" }, h("button", { type: "button", onclick: preview }, "Preview the effect"), save), result,
-    h("h2", {}, "Agent permissions"),
-    h("p", { class: "soft" }, "What the agent's settings allow, compared with recorded use. This does not test what Windows or an external service would permit."),
-    permissions.length ? table(["Entry", "Effect", "Recorded use", "Notes"], permissions.map((r) => h("tr", {},
-      h("td", { class: "wide" }, raw(r.rule)), h("td", {}, r.effect === "mode" ? "default mode" : r.effect),
-      h("td", {}, r.used ? `${plural(r.used.requests, "request")}, ${r.used.ran} ran` : ""), h("td", { class: "wide" }, r.notes.join(" ")))))
-      : h("div", { class: "empty" }, h("p", {}, "No settings imported. In a terminal, run:"), raw("agentsentinel import-permissions PATH\\TO\\settings.json", "p")),
+    h("ul", { class: "plain rules" }, p.rules.map((r) => {
+      const hits = used.get(r.id);
+      return h("li", { class: "card " + r.effect }, h("div", { class: "top" }, verdict(r.effect), h("span", { class: "small soft" }, `${r.severity} severity`), r.locked && h("span", { class: "tag" }, "Locked")),
+        h("h2", {}, r.title), h("p", { class: "small soft code" }, r.id),
+        h("p", { class: "hits" }, h("b", {}, num(hits?.actions)), h("span", { class: "small soft" }, hits ? `matches in 30 days, last ${ago(hits.last_ts)}` : "matches in 30 days")));
+    })),
+    card("Edit your layer", p.path, editor, h("div", { class: "row" }, h("button", { type: "button", onclick: preview }, "Preview the effect"), save), result),
+    card("Agent permissions", "What the agent's settings allow, compared with recorded use. This does not test what Windows or an external service would permit.",
+      permissions.length ? table(["Entry", "Effect", "Recorded use", "Notes"], permissions.map((r) => h("tr", {},
+        h("td", { class: "wide" }, raw(r.rule)), h("td", {}, r.effect === "mode" ? "default mode" : r.effect),
+        h("td", {}, r.used ? `${plural(r.used.requests, "request")}, ${r.used.ran} ran` : ""), h("td", { class: "wide" }, r.notes.join(" ")))))
+        : empty("No settings imported. In a terminal, run:", raw("agentsentinel import-permissions PATH\\TO\\settings.json", "p"))),
   ];
 }
 
+// --- coverage --------------------------------------------------------------------------------------
 async function coverageView() {
   const c = await api("/coverage");
   return [
-    h("h1", {}, "Coverage"),
-    h("p", { class: "soft" }, c.sessions ? `${plural(c.sessions, "session")}, ${when(c.period.start)} to ${when(c.period.end)}. Data older than ${c.retention_days} days is deleted.` : "Nothing imported."),
-    gapBox(c.gaps),
-    h("h2", {}, "Latest import per source"),
-    c.imports.length ? table(["Source", "Status", "Finished", "New", "Known", "Problems"], c.imports.map((i) => h("tr", {},
+    heading("Coverage", c.sessions ? `${plural(c.sessions, "session")}, ${when(c.period.start)} to ${when(c.period.end)}. Data older than ${c.retention_days} days is deleted.` : "Nothing imported."),
+    h("section", { class: "card" }, h("header", {}, h("h2", {}, "What the tool can see")), sight(c)),
+    card("What could not be seen", null, list(c.gaps)),
+    card("Latest import per source", null, c.imports.length ? table(["Source", "Status", "Finished", "New", "Known", "Problems"], c.imports.map((i) => h("tr", {},
       h("td", { class: "wide" }, i.adapter, i.tool_version ? " " + i.tool_version : "", h("div", {}, raw(i.source))),
-      h("td", {}, h("span", { class: "st " + (i.status === "complete" ? "completed" : "failed") }, i.status)), h("td", { class: "when" }, when(i.finished_at)),
-      h("td", {}, String(i.new)), h("td", {}, String(i.duplicate)),
-      h("td", { class: "wide" }, i.diagnostics.length ? h("details", {}, h("summary", {}, plural(i.diagnostics.length, "problem")), i.diagnostics.slice(0, 50).map((d) => raw(`${d.level}: ${d.message}`, "div"))) : "None"))))
-      : h("div", { class: "empty" }, "No imports yet."),
-    h("h2", {}, "Independent telemetry"),
-    list([`Network: ${plural(c.network.records, "record")}`, `Processes: ${plural(c.processes, "record")}`,
-      `Links from network records to actions: ${linkText(c.links) || "none yet"}`]),
+      h("td", {}, h("span", { class: "st " + (i.status === "complete" ? "completed" : "started") }, i.status)), h("td", {}, when(i.finished_at)),
+      h("td", {}, num(i.new)), h("td", {}, num(i.duplicate)),
+      h("td", { class: "wide" }, i.diagnostics.length ? h("details", {}, h("summary", {}, plural(i.diagnostics.length, "problem")), i.diagnostics.slice(0, 50).map((d) => raw(`${d.level}: ${d.message}`, "p"))) : "None"))))
+      : empty("No imports yet.")),
+    card("Independent telemetry", null, list([`Network: ${plural(c.network.records, "record")}`, `Processes: ${plural(c.processes, "record")}`,
+      `Links from network records to actions: ${linkText(c.links) || "none yet"}`])),
   ];
 }
 
+// --- search ----------------------------------------------------------------------------------------
+const PAGES = [["", "Overview", "overview"], ["cases", "Cases", "cases"], ["activity", "Activity", "activity"], ["destinations", "Destinations", "destinations"], ["policy", "Policy", "policy"], ["coverage", "Coverage", "coverage"]];
+
+function openSearch() {
+  const dialog = $("palette");
+  if (dialog.open) return;
+  let known = { cases: [], sessions: [] }, timer = 0, asked = 0;
+  const input = h("input", { role: "searchbox", "aria-label": "Search", placeholder: "Search cases, sessions and commands", maxlength: "200" });
+  const results = h("ul", { class: "plain", id: "found" });
+  const row = (href, sign, title, note) => h("li", {}, h("a", { href, onclick: () => dialog.close() }, sign, h("span", { class: "text", dir: "auto" }, title), h("span", { class: "soft small" }, note)));
+  const draw = (extra = []) => {
+    const q = input.value.trim().toLowerCase(), has = (...x) => x.some((v) => (v || "").toLowerCase().includes(q));
+    const rows = [
+      ...PAGES.filter(([, name]) => has(name)).map(([path, name, sign]) => row("#/" + path, icon(sign), name, "Page")),
+      ...known.cases.filter((c) => has(c.title, c.project, c.rule?.id)).slice(0, 6).map((c) => row(link(["cases", c.id]), mark(c.severity), c.title, projectName(c.project))),
+      ...(q ? known.sessions.filter((x) => has(x.id, x.project)).slice(0, 4).map((x) => row(link(["sessions", x.id]), icon("session"), `Session ${x.id.slice(0, 8)}`, `${projectName(x.project)}, ${ago(x.end)}`)) : []),
+      ...extra.map((a) => row(link(["sessions", a.session_id || ""]), icon(a.kind), gist(a), ago(a.ts))),
+      ...(q ? [row(link(["activity"], { q: input.value.trim() }), icon("search"), `All actions with “${input.value.trim()}”`, "Activity")] : []),
+    ];
+    results.replaceChildren(...rows);
+  };
+  input.addEventListener("input", () => {
+    draw();
+    clearTimeout(timer);
+    const q = input.value.trim(), mine = ++asked;
+    if (q.length > 2) timer = setTimeout(() => api("/actions?" + new URLSearchParams({ q, limit: "5" })).then((r) => mine === asked && draw(r.items)).catch(() => {}), 200);
+  });
+  dialog.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && !(e.key === "Enter" && e.target === input)) return;
+    e.preventDefault();
+    const links = [...results.querySelectorAll("a")], at = links.indexOf(document.activeElement);
+    if (e.key === "Enter") return links[0]?.click();
+    const next = at + (e.key === "ArrowDown" ? 1 : -1);
+    if (next < 0) input.focus(); else links[Math.min(next, links.length - 1)]?.focus();
+  };
+  dialog.onclick = (e) => { if (e.target === dialog) dialog.close(); };
+  dialog.replaceChildren(h("div", { class: "find" }, icon("search"), input), results);
+  draw();
+  dialog.showModal();
+  input.focus();
+  api("/cases").then((cases) => { known.cases = cases; draw(); }).catch(() => {});
+  api("/sessions").then((sessions) => { known.sessions = sessions; if (input.value) draw(); }).catch(() => {});
+}
+
 // --- routing ---------------------------------------------------------------------------------------
-const VIEWS = { "": briefingView, cases: casesView, activity: activityView, destinations: destinationsView, policy: policyView, coverage: coverageView };
+const VIEWS = { "": overviewView, cases: casesView, activity: activityView, destinations: destinationsView, policy: policyView, coverage: coverageView };
 let current = 0;
 
 function guard(work) {
@@ -348,23 +502,56 @@ async function render() {
   const mine = ++current;
   const [path, search] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, ...rest] = path.split("/").map(decodeURIComponent);
-  const view = name === "cases" && rest.length ? caseView : name === "sessions" ? sessionView : VIEWS[name] || briefingView;
+  const view = name === "cases" && rest.length ? caseView : name === "sessions" ? sessionView : VIEWS[name] || overviewView;
   const section = name === "sessions" ? "activity" : name;
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.getAttribute("href") === "#/" + section) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
+  main.setAttribute("aria-busy", "true");
   try {
     const content = await view(rest, new URLSearchParams(search));
     if (mine !== current) return; // a newer navigation finished first
+    hideTip();
     main.replaceChildren(...content.flat(Infinity).filter(Boolean));
     document.title = `${main.querySelector("h1")?.textContent || "AgentSentinel"} - AgentSentinel`;
   } catch (error) {
     if (mine !== current) return;
     main.replaceChildren(h("h1", {}, "This view could not be loaded"));
     say(error.message, true);
+  } finally {
+    if (mine === current) main.removeAttribute("aria-busy");
   }
 }
 
+function frame() {
+  document.querySelector("nav").append(...PAGES.map(([path, name, sign]) => h("a", { href: "#/" + path }, icon(sign), h("span", {}, name), path === "cases" && h("span", { class: "count", id: "waiting" }))));
+  $("find").prepend(icon("search"));
+  $("rescan").prepend(icon("refresh"));
+  $("theme").append(icon("theme"));
+  $("find").addEventListener("click", openSearch);
+  $("theme").addEventListener("click", () => {
+    const now = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"), dark = now === "dark";
+    localStorage.setItem("theme", dark ? "light" : "dark");
+    document.documentElement.dataset.theme = dark ? "light" : "dark";
+  });
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openSearch(); }
+  });
+}
+
+async function refreshFrame() {
+  const [state, cases, coverage] = await Promise.all([api("/status"), api("/cases?state=open"), api("/coverage")]);
+  $("simulated").hidden = !state.simulated;
+  $("waiting").textContent = cases.length || "";
+  const last = coverage.imports.map((i) => i.finished_at).filter(Boolean).sort().at(-1);
+  $("fresh").textContent = last ? `Scanned ${ago(last)}` : "Not scanned yet";
+  $("sight").replaceChildren(h("a", { href: "#/coverage" }, h("p", {}, "Sources visible"), h("ul", { class: "plain" }, SIGHT(coverage).map(([sign, name, seen]) =>
+    h("li", { class: seen ? "seen" : "", title: `${name}: ${seen ? "visible" : "not visible"}` }, icon(sign), h("span", { class: "sr" }, `${name}: ${seen ? "visible" : "not visible"}`))))));
+}
+
+const saved = localStorage.getItem("theme");
+if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+frame();
 window.addEventListener("hashchange", async () => {
   // The skip link targets #main and is not a route.
   if (location.hash === "#main") return main.focus();
@@ -372,16 +559,14 @@ window.addEventListener("hashchange", async () => {
   await render();
   window.scrollTo(0, 0);
 });
-document.getElementById("rescan").addEventListener("click", guard(async () => {
-  say("Scanning the configured sources…");
+$("rescan").addEventListener("click", guard(async () => {
+  say("Scanning the configured sources. This can take a few minutes.");
   const results = await api("/rescan", { method: "POST" });
   await render();
+  await refreshFrame();
   const added = results.reduce((n, r) => n + r.new, 0);
   const bad = results.filter((r) => r.status !== "complete").length;
   say(results.length ? `${plural(added, "new record")}.${bad ? ` ${plural(bad, "source")} not read completely; see Coverage.` : ""}`
     : "No source is configured yet. Run `agentsentinel scan --claude` in a terminal first.");
 }));
-api("/status").then((s) => {
-  document.getElementById("simulated").hidden = !s.simulated;
-}).catch(() => {}); // render() reports the same failure
-render();
+render().then(refreshFrame).catch(() => {}); // render() reports the same failure
