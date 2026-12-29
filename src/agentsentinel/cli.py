@@ -408,7 +408,7 @@ def _case_list(cases: list[dict]) -> None:
         line.append(f"\n{c['severity']:<8}", STYLE[c["severity"]])
         line.append(f" {c['title']}", "bold")
         console.print(line)
-        _say(f"         {c['conclusion']}")
+        _say(f"         {c['headline'] or c['conclusion']}")
         _say(f"         {c['id']}  confidence {c['confidence']}  {c['project'] or 'unknown project'}", "dim")
 
 
@@ -426,11 +426,26 @@ def case(case_id: str, as_json: AsJson = False) -> None:
     if as_json:
         return _print_json(c)
     _say(c["title"], "bold")
+    if c["headline"]:
+        _say(f"{c['headline']}.")
     _say(c["conclusion"])
     _say(
         f"severity {c['severity']}, confidence {c['confidence']}, coverage {c['coverage']['level']}, review {c['disposition']}",
         "dim",
     )
+    if told := c["story"]:
+        _say("What happened", "bold")
+        for part in told["chapters"]:
+            _say(f"  You asked: {part['asked']}" if part["asked"] else "  No request of yours is recorded before this")
+            for x in part["items"]:
+                times = f", {x['count']} times" if x["count"] > 1 else ""
+                _say(f"    {x['text']} ({x['status']}{times})")
+        _say("Why it was flagged", "bold")
+        _say(f"  {told['why']}")
+        _say(told["question"], "bold")
+        _say(f"  {told['yes']}: agentsentinel mark {c['id']} expected")
+        _say(f"  {told['no']}: agentsentinel mark {c['id']} confirmed")
+    _say("What is certain and what is not", "bold")
     for x in c["claims"]:
         _say(f"  [{x['status']}] {x['text']}")
     _say("Actions", "bold")

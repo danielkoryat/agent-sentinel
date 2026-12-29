@@ -160,7 +160,7 @@ class Engine:
 
     @locked
     def case(self, case_id: str) -> dict:
-        return analyze.case_detail(self.store, case_id)
+        return analyze.case_detail(self.store, case_id, policy.load(self.settings.policy_path))
 
     @locked
     def mark(self, case_id: str, disposition: str, note: str | None = None) -> dict:
@@ -214,7 +214,7 @@ class Engine:
         items = self.store.docs(
             f"SELECT doc FROM actions WHERE {clause} ORDER BY ts DESC, id LIMIT ? OFFSET ?", [*args, limit, offset]
         )
-        return {"total": total, "items": items}
+        return {"total": total, "items": analyze.in_words(self.store, items, policy.load(self.settings.policy_path))}
 
     @locked
     def sessions(self) -> list[dict]:
@@ -238,9 +238,9 @@ class Engine:
             "SELECT key, ts, excerpt, truncated, 'prompt' AS type FROM events WHERE session_id = ? AND event_type = 'prompt.user'",
             (session_id,),
         )
+        found = self.store.docs("SELECT doc FROM actions WHERE session_id = ?", (session_id,))
         acts = [
-            {**a, "type": "action"}
-            for a in self.store.docs("SELECT doc FROM actions WHERE session_id = ?", (session_id,))
+            {**a, "type": "action"} for a in analyze.in_words(self.store, found, policy.load(self.settings.policy_path))
         ]
         records = []
         for r in self.store.rows("SELECT n.*, l.doc AS link FROM network n JOIN links l ON l.network_key = n.key"):

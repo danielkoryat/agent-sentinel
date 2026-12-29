@@ -32,7 +32,7 @@ settings of an agent, run a downloaded script, or destroy cloud resources.
 
 ## How to report
 
-1. Start with the answer in one or two sentences. Then name the evidence: case id, time, project.
+1. Start with the answer in one or two sentences. A case has a `headline` that you can use. Then name the evidence: case id, time, project.
 2. Keep the words `observed`, `inferred` and `unknown`. Do not turn an inferred claim into a fact.
 3. Say what could not be seen when it matters for the answer. An empty result is not proof that nothing happened.
 4. If `simulated` is true, say that this is demo data.

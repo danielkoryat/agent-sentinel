@@ -483,6 +483,14 @@ def contacts(
     return list(found.values())
 
 
+def touches(command: dict, key: str) -> bool:
+    """Whether one parsed command is a contact with this party."""
+    if any(identify(h)["key"] == key for h in command["hosts"]):
+        return True
+    known = _tool_contact(command["text"]) if command["text"].strip() else None
+    return bool(known) and known[0] == key
+
+
 def describe(key: str, host: str | None = None) -> dict:
     """The party for a key that `contacts` returned."""
     if key.startswith("host:"):

@@ -81,6 +81,15 @@ gaps say so.
 
 Two events that are close in time are never linked for that reason alone.
 
+## The story of a case
+
+`headline` is one sentence about what happened. `story` holds the rest: `chapters` (the last request of the user, then what
+was done after it), `why`, `question`, the two answers `yes` and `no`, and `fix`. An action has the same kind of sentence in
+`plain`. All of them can contain names from logs, so agents get them under `untrusted`.
+
+`chapters` holds at most the last six requests with eight different things each. `earlier` and `more` say how much is
+missing. `one_result` is true if a recorded result belongs to a longer command line and not to one command.
+
 ## Review decisions
 
 A decision covers the actions, their statuses and the network records that the case held at that moment.

@@ -138,7 +138,7 @@ label > * { color: var(--ink); font-size: 15px; }
 
 /* --- steps --- */
 .steps details > summary { display: flex; align-items: center; gap: 12px; padding: 13px 20px; border-top: 1px solid var(--line); list-style: none; } .steps summary::-webkit-details-marker { display: none; }
-.steps summary:hover, .steps details[open] > summary { background: var(--raised); } .steps summary b { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; } .steps summary .mark { width: 15px; height: 15px; } .steps summary .icon { width: 16px; color: var(--soft); transition: transform .15s; } .steps details[open] > summary .icon { transform: rotate(90deg); }
+.steps summary:hover, .steps details[open] > summary { background: var(--raised); } .steps summary .name { flex: 1; min-width: 0; display: grid; } .steps summary b { font-weight: 600; overflow-wrap: anywhere; } .steps .name .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .steps summary .mark { width: 15px; height: 15px; } .steps summary .icon { width: 16px; color: var(--soft); transition: transform .15s; } .steps details[open] > summary .icon { transform: rotate(90deg); }
 .steps .body { padding: 4px 20px 18px 47px; background: var(--raised); } .steps .body p { max-width: 74ch; } .steps .body .row { align-items: center; margin-bottom: 0; font-size: 14px; }
 .names { display: grid; gap: 4px; margin-bottom: 10px; } .do b { font-weight: 640; }
 .fold > summary { padding: 12px 20px; border-top: 1px solid var(--line); color: var(--soft); font-size: 14px; } .fold > summary:hover { background: var(--raised); }
@@ -151,18 +151,6 @@ label > * { color: var(--ink); font-size: 15px; }
 .matrix .cell { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; border-radius: 9px; color: var(--ink); text-decoration: none; background: var(--raised); } .matrix .cell b { font-size: 16px; font-weight: 620; } .matrix .of { display: none; }
 .matrix .cell.high, .matrix .cell.critical { background: light-dark(#fbd9d7, #4b1c1d); } .matrix .cell.medium { background: light-dark(#fdeac2, #3d2d0c); } .matrix .cell.low { background: light-dark(#dfe9f4, #1a2c3e); } .matrix .cell:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .matrix tbody tr:last-child th { border-bottom: 0; } .matrix .none::before { content: ""; display: block; width: 4px; height: 4px; margin: auto; border-radius: 50%; background: var(--line); } .map .legend { margin: 12px 0 0; gap: 4px 18px; } .legend .one { display: inline-flex; align-items: center; gap: 6px; } .map .legend a { margin-inline-start: auto; }
-.pan { overflow-x: auto; }
-.flow { position: relative; min-width: 660px; }
-.wires { position: absolute; inset: 0; overflow: visible; }
-.wire .line { fill: none; stroke: var(--info); stroke-width: 5; stroke-linecap: butt; opacity: .5; transition: opacity .15s; }
-.wire .hit { fill: none; stroke: transparent; stroke-width: 12; }
-.wire.high .line, .wire.critical .line { stroke: var(--high); } .wire.medium .line { stroke: var(--medium); } .wire.low .line { stroke: var(--low); }
-.lit .wire .line { opacity: .08; } .lit .wire.on .line { opacity: 1; }
-.node { position: absolute; display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-radius: 10px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); color: inherit; text-decoration: none; transition: opacity .15s, box-shadow .15s; overflow: hidden; }
-.node .icon { color: var(--accent); }
-.node .text { min-width: 0; line-height: 1.3; } .node b, .node small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node b { font-size: 14px; font-weight: 600; } .node b.code { font-size: 12.5px; font-weight: 500; } .node small { font-size: 12.5px; color: var(--soft); }
-.lit .node { opacity: .4; } .lit .node.on { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--accent); }
 .columns { min-height: 236px; } .columns svg { display: block; }
 .grid line, line.grid { stroke: var(--line); }
 .axis { fill: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -196,13 +184,21 @@ details.gaps { margin-top: 14px; } summary { cursor: pointer; } details.gaps ul 
 .choices { display: grid; gap: 6px; margin-bottom: 14px; } .choices button { display: grid; text-align: start; padding: 8px 12px; line-height: 1.35; } .choices .small { color: var(--soft); font-weight: 420; }
 .choices button[aria-pressed="true"] { background: var(--wash); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .decide input { width: 100%; }
 .facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; } .facts dt { font-size: 13px; color: var(--soft); } .facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 540; } .facts.tall { display: grid; gap: 10px; margin-bottom: 10px; }
+.heading .headline { margin-top: 8px; font-size: 18px; line-height: 1.45; font-weight: 540; }
+.chapters > li + li { margin-top: 26px; } .asked-for { display: flex; gap: 12px; } .asked-for > .icon { margin-top: 2px; color: var(--accent); flex: none; } .asked-for p, .did p { margin: 0; }
+.quote { padding: 9px 14px; margin-top: 5px !important; border-radius: 4px 12px 12px 12px; background: var(--wash); overflow-wrap: anywhere; width: fit-content; max-width: 74ch; }
+.did { margin: 12px 0 0 9px; padding-inline-start: 23px; border-inline-start: 2px solid var(--line); } .did ul { margin-top: 4px; }
+.deed > summary { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin: 0 -12px; border-radius: 9px; list-style: none; } .deed > summary::-webkit-details-marker { display: none; }
+.deed > summary:hover, .deed[open] > summary { background: var(--raised); } .deed .text { flex: 1; min-width: 0; font-weight: 540; overflow-wrap: anywhere; } .deed time { font-size: 13px; color: var(--soft); } .deed summary .icon { width: 16px; color: var(--soft); } .deed[open] summary .icon { rotate: 90deg; }
+.deed .body { display: grid; gap: 8px; padding: 8px 0 14px; } .foot { margin: 20px 0 0; }
+.card.flush.records > summary { padding: 18px 20px; margin: 0; } .more { margin-bottom: 14px; } .more[open] summary { margin-bottom: 8px; }
 .records > summary { display: flex; align-items: baseline; justify-content: space-between; } .records[open] > summary { margin-bottom: 14px; }
 .evidence li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 12px; margin: 0 -12px; border-radius: 10px; } .evidence li.hit { background: var(--wash); } .evidence .path { margin: 4px 0; overflow-wrap: anywhere; }
 
 /* --- actions --- */
 .action > summary { display: flex; align-items: center; gap: 12px; padding: 9px 20px; border-top: 1px solid var(--line); list-style: none; } .action > summary::-webkit-details-marker { display: none; }
 .action > summary:hover, .action[open] > summary { background: var(--raised); } .action > summary > .icon { color: var(--soft); } .action.flagged > summary > .icon { color: var(--medium); } .action.deny > summary > .icon { color: var(--high); }
-.gist { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .action time { width: 108px; text-align: end; font-size: 13px; color: var(--soft); white-space: nowrap; } .action .body { display: grid; gap: 12px; padding: 12px 20px 18px 50px; background: var(--raised); } .action .body pre { background: var(--panel); }
+.gist { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .gist > .code { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--soft); } .action time { width: 108px; text-align: end; font-size: 13px; color: var(--soft); white-space: nowrap; } .action .body { display: grid; gap: 12px; padding: 12px 20px 18px 50px; background: var(--raised); } .action .body pre { background: var(--panel); }
 .st, .v { font-size: 13px; font-weight: 600; white-space: nowrap; } .action .st { width: 74px; }
 .st.failed, .v.deny { color: var(--bad); } .st.proposed, .st.started, .v.ask, .v.conflict { color: var(--warn); } .st.refused, .v.unspecified { color: var(--soft); } .st.completed, .v.allow { color: var(--good); }
 .v.deny, .v.ask, .v.conflict { padding: 1px 8px; border-radius: 6px; background: light-dark(#fdecc8, #3a2b0d); } .v.deny { background: light-dark(#fbe0de, #43191a); }
@@ -251,6 +247,8 @@ dialog { width: min(660px, calc(100vw - 24px)); margin-top: 11vh; padding: 0; bo
 @media (max-width: 1180px) {
   .hero, .grid.two, .grid.even { grid-template-columns: minmax(0, 1fr); } .aside-layout { grid-template-columns: minmax(0, 1fr); } .who { padding: 22px 0 0; border: 0; border-top: 1px solid #ffffff24; } .grid.two > .card { margin-bottom: 0; }
   .choices { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  /* In one column the question comes right after the story. */
+  .aside-layout > .stack { display: contents; } .aside-layout > .stack > * { margin-bottom: 0; } .aside-layout .story { order: -2; } .aside-layout .decide { order: -1; }
 }
 @media (max-width: 860px) {
   body { display: block; } #rail { position: static; height: auto; gap: 10px; padding: 12px 14px 8px; } nav { grid-template-columns: repeat(4, 1fr); } nav a { position: relative; flex-direction: column; text-align: center; gap: 3px; padding: 7px 5px; font-size: 11.5px; } nav .count { position: absolute; top: 3px; inset-inline-start: calc(50% + 11px); font-size: 11.5px; } #sight { display: none; }
@@ -260,5 +258,6 @@ dialog { width: min(660px, calc(100vw - 24px)); margin-top: 11vh; padding: 0; bo
   .case a,   .action > summary { flex-wrap: wrap; padding-inline: 14px; gap: 4px 10px; } .gist { flex: 1 1 70%; } .action .body { padding-inline: 14px; } .action time { margin-inline-start: auto; }
   .sessions a { grid-template-columns: auto minmax(0, 1fr) auto; padding-inline: 14px; } .sessions .track, .sessions .flag:empty, .sessions time { display: none; } .readonly a { grid-template-columns: minmax(0, 1fr) auto; padding-inline: 14px; } .readonly .by, .readonly time { display: none; } .readonly .value { grid-column: 2; grid-row: 1 / 3; } .parties { grid-template-columns: minmax(0, 1fr); }
   .claims li { grid-template-columns: 1fr; gap: 4px; }
+  .deed > summary { flex-wrap: wrap; gap: 2px 10px; } .deed .text { flex: 1 1 100%; } .deed time { margin-inline-start: auto; } .steps .name .small { white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

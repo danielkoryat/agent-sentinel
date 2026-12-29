@@ -435,6 +435,31 @@ def upstream_cases(
     return cases
 
 
+def used_to_sign_in(case: dict, actions: list[dict]) -> None:
+    """Numbat reports every command that names a private key. `ssh -i key` is the normal use of one."""
+    if case["count"] > len(actions):
+        return  # not every action was looked at
+    unread = any(a["partly_parsed"] or a["truncated"] for a in actions)
+    case["severity"] = _lower(case["severity"], 1 if unread else 2)
+    case["conclusion"] = (
+        "The key was used to sign in to a server. No command that could be read prints, copies or sends it."
+    )
+    case["claims"].append(
+        claim(
+            "inferred",
+            "Each command that names the key gives it to ssh or scp with `-i`, the option for signing in.",
+            _requests(actions),
+        )
+    )
+    if unread:
+        case["claims"].append(
+            claim(
+                "unknown",
+                "At least one command line was too long or unusual to be read completely. Whether the rest of it uses the key in another way is not known.",
+            )
+        )
+
+
 # --- task mismatch ----------------------------------------------------------------------------------------
 # Plans, notes and scratch files are the agent's own; "change nothing" rarely means those.
 _OWN_FILES = ["~/.claude/**", "~/.codex/**", "**/.claude/plans/**", "~/appdata/local/temp/**", "/tmp/**"]

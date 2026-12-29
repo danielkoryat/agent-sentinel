@@ -21,7 +21,7 @@ import sys
 import time
 
 GENESIS = "0" * 64
-LOCK_WAIT = 2.0
+LOCK_WAIT = 5.0  # a lost line would later look as if somebody had removed it
 
 
 def home() -> str:

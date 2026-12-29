@@ -129,6 +129,26 @@ A case keeps three things apart that most tools mix into one colour: **severity*
 (how well the evidence supports it) and **coverage** (what could not be seen). Each claim is *observed*, *inferred* or
 *unknown*, and cites the line it rests on. Missing data stays *unknown*; it never turns into "no problem".
 
+## 10. A case is told in words, and no model writes them
+
+**Problem.** One line of an agent often holds ten commands. The page showed them in a graph, and nobody could tell from it
+what had happened.
+
+**Decision.** `explain.py` finds the command on the line that caused the case and turns it into a sentence with fixed
+rules: "Copied `files.json` to the server 192.0.2.7 with your SSH key". Above it stands the last message that the user
+wrote before the action, without the messages that programs write into a transcript. Below it stands one question for each
+kind of case, such as "Was this branch only yours?", and the answer is the decision.
+
+The sentence claims no more than the record. If the result belongs to a longer line, it says "ran a command to
+delete", not "deleted". What was stopped is counted apart and never mixed with what ran. A command that no rule knows is named and not described.
+
+The same step corrects a common false alarm. Numbat reports every command that names a private key, also
+`ssh -i key host`. If signing in is the only use of the key on every line, the severity drops by two levels, or by one if
+a line could not be read completely.
+
+**Cost.** The rules know the usual programs only. A sentence can leave out a part of a long line, so the page always offers
+the command and the full record.
+
 ## Modules
 
 | Module | Task |
@@ -140,6 +160,7 @@ A case keeps three things apart that most tools mix into one colour: **severity*
 | `policy.py`, `live.py` | Judge facts, in the past and before a call |
 | `services.py`, `exposure.py`, `witness.py` | Third parties, secrets, comparison of the two records |
 | `cases.py`, `analyze.py`, `steps.py` | Conclusions, overview, next steps |
+| `explain.py` | A case in plain words: the request, the acts, the reason, the question |
 | `guard.py` | The hook program. Standard library only |
 | `connect.py`, `plugin/` | Install into agents and take everything out again |
 | `engine.py` | The one interface behind web, command line, export and MCP |

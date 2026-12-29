@@ -4,7 +4,7 @@ import {
   ACTION, APPROVER, AREAS, FLOW, KIND, REVIEW, SEVERITIES, STATUS, VERDICT, actionItem, ago, card, caseItem, clock, day, empty, fact, gist, h, heading,
   icon, link, linkText, list, mark, num, plural, project, prose, projectName, raw, segments, severity, status, table, target, verdict, when, whereabouts, whoAllowed, words,
 } from "./ui.js";
-import { columns, flow, hideTip, matrix, share } from "./charts.js";
+import { columns, hideTip, matrix, share } from "./charts.js";
 
 const $ = (id) => document.getElementById(id);
 const main = $("main");
@@ -62,7 +62,7 @@ const incident = (s) => s.source && h("a", { href: s.source, target: "_blank", r
 
 function stepItem(s, put) {
   return h("li", { class: "step " + s.severity }, h("details", {},
-    h("summary", {}, mark(s.severity), h("span", { class: "sr" }, `${s.severity} severity: `), h("b", {}, s.title), s.project && h("span", { class: "soft small" }, projectName(s.project)), icon("more")),
+    h("summary", {}, mark(s.severity), h("span", { class: "sr" }, `${s.severity} severity: `), h("span", { class: "name" }, h("b", {}, s.title), s.headline && h("span", { class: "soft small", dir: "auto" }, s.headline)), s.project && h("span", { class: "soft small" }, projectName(s.project)), icon("more")),
     h("div", { class: "body" }, h("p", {}, prose(s.because)), stepNames(s), h("p", { class: "do" }, h("b", {}, "Do this: "), prose(s.do)),
       h("p", { class: "small soft" }, "It closes when this is true: ", s.closes_when),
       h("div", { class: "row" }, h("a", { class: "button", href: s.link }, "Open"), h("button", { type: "button", onclick: postpone(s, put) }, put === "later" ? "Remind me in a week" : "Put back"), incident(s)))));
@@ -70,7 +70,7 @@ function stepItem(s, put) {
 
 function firstStep(s) {
   return h("div", { class: "lead " + s.severity }, h("p", { class: "small" }, mark(s.severity), `Do this first, ${s.severity} severity`),
-    h("h2", { class: "big" }, s.title), h("p", {}, prose(s.because)), h("p", { class: "do" }, prose(s.do)),
+    h("h2", { class: "big" }, s.title), h("p", { dir: "auto" }, s.headline ? `${s.headline}.` : prose(s.because)), h("p", { class: "do" }, prose(s.do)),
     h("div", { class: "row" }, h("a", { class: "button main", href: s.link }, "Open"), h("button", { type: "button", onclick: postpone(s, "later") }, "Remind me in a week"), incident(s)));
 }
 
@@ -190,16 +190,34 @@ async function casesView(_, query) {
   ];
 }
 
-function caseFlow(c) {
-  const shown = c.actions.slice(-7);
-  const sessions = [...new Set(shown.map((a) => a.session_id))].map((id) => ({ id: "s:" + id, title: String(id).slice(0, 8), sub: when(shown.find((a) => a.session_id === id).ts), icon: "session", href: link(["sessions", id || ""]) }));
-  const acts = shown.map((a) => ({ id: "a:" + a.id, title: gist(a), title2: target(a), code: true, icon: a.kind, height: 54,
-    sub: a.hosts.length ? "Names " + a.hosts.slice(0, 2).map((x) => x.host).join(", ") + (a.hosts.length > 2 ? ` and ${a.hosts.length - 2} more` : "") : when(a.ts) }));
-  const results = [...new Set(shown.map((a) => a.status))].map((k) => ({ id: "o:" + k, title: OUTCOMES[k][0], sub: OUTCOMES[k][1], icon: OUTCOMES[k][2] }));
-  const ribbons = shown.flatMap((a) => [
-    { group: a.id, tone: c.severity, from: "s:" + a.session_id, to: "a:" + a.id }, { group: a.id, tone: c.severity, from: "a:" + a.id, to: "o:" + a.status }]);
-  return h("div", { class: "pan" }, flow([sessions, acts, results], ribbons, { label: "From session to action to outcome", shares: [1.9, 4.2, 2], minimum: 54 }));
+// What the user wrote, and below it what the agent did next. The commands stay one click away.
+function chapter(part) {
+  const did = (i) => h("li", {}, h("details", { class: "deed" },
+    h("summary", {}, h("span", { class: "text", dir: "auto" }, i.text), i.count > 1 && h("span", { class: "tag" }, `${num(i.count)} times`), status(i), h("time", { title: i.ts }, clock(i.ts)), icon("more")),
+    h("div", { class: "body" }, i.commands.length > 0 && raw(i.commands.join("\n\n"), "pre"),
+      h("p", { class: "small soft" }, i.others > 0 ? `${i.commands.length === 1 ? "This is the command" : "These are the commands"} that matter here. ${plural(i.others, "other command")} ran in the same line. ` : "",
+        h("a", { href: link(["sessions", part.session || ""]) }, "See the whole session")))));
+  return h("li", {},
+    h("div", { class: "asked-for" }, icon("prompt"), h("div", {},
+      h("p", { class: "small soft" }, part.asked ? `You asked, ${when(part.asked_at)}` : `No request of yours is recorded before ${when(part.items[0].ts)}`),
+      part.asked && h("p", { class: "quote", dir: "auto" }, part.asked))),
+    h("div", { class: "did" }, h("p", { class: "small soft" }, "Then the agent asked to"), h("ul", { class: "plain" }, part.items.map(did)),
+      part.more > 0 && h("p", { class: "small soft" }, `And ${plural(part.more, "more thing")}. All actions are listed below.`)));
 }
+
+function storyCard(c) {
+  const s = c.story, shown = s.chapters.length;
+  return h("section", { class: "card story" }, h("header", {}, h("h2", {}, "What happened"),
+    h("p", { class: "soft small" }, s.earlier > 0 || c.count > c.actions.length ? `The latest ${plural(shown, "request")} of this case` : "")),
+    h("ol", { class: "plain chapters" }, s.chapters.map(chapter)),
+    s.one_result && h("p", { class: "small soft foot" }, "The record holds one result for a whole command line. “Completed” means that the line ended without an error, not that each part of it worked."));
+}
+
+const APPROVED = {
+  "You approved it": "You approved each of these actions when the agent asked.", "You approved some": "You approved some of these actions. The others ran without a question.",
+  "Nobody checked it": "Nobody checked these actions before they ran: the permission mode of the session allows everything.",
+  "You were not asked": "You were not asked. A rule, a hook or a classifier let these actions run.",
+};
 
 async function caseView([id]) {
   const c = await api("/cases/" + encodeURIComponent(id));
@@ -222,29 +240,34 @@ async function caseView([id]) {
   };
   const cite = (keys) => [keys.slice(0, 8).map((key) => h("button", { type: "button", class: "cite", "aria-label": `Show evidence ${number.get(key)}`, onclick: () => show(key) }, String(number.get(key)))),
     keys.length > 8 && h("span", { class: "small soft" }, ` and ${keys.length - 8} more`)];
-  const MEANING = {
-    open: "Not decided yet", confirmed: "A real problem; keep it in view", expected: "Normal here. Also covers repeats",
-    false_positive: "The tool was wrong", resolved: "Dealt with",
-  };
+  // The answer to the question of the story is a decision. The rest are for the other situations.
+  const s = c.story, choice = (key, name, note) => h("button", { type: "button", "aria-label": REVIEW[key], "aria-pressed": String(key === c.disposition), onclick: guard(decide(key)) },
+    h("b", {}, name), h("span", { class: "small" }, note));
+  const others = [["false_positive", "The tool is wrong", "This did not happen as described"], ["resolved", "It was a problem, and it is fixed", "Closes the case"], ["open", "Not decided yet", "Keeps the case open"]];
+  const fold = (title, note, ...content) => h("details", { class: "card records" }, h("summary", {}, h("h2", {}, title), h("span", { class: "soft small" }, note)), ...content);
   return [
     h("p", { class: "crumb small" }, h("a", { href: "#/cases" }, "Cases"), " / ", whereabouts(c)),
-    h("div", { class: "heading case-head " + c.severity }, h("div", {}, severity(c.severity), h("h1", {}, c.title), h("p", { class: "soft" }, c.conclusion))),
+    h("div", { class: "heading case-head " + c.severity }, h("div", {}, severity(c.severity), h("h1", {}, c.title),
+      s && h("p", { class: "headline", dir: "auto" }, `The agent ${s.headline[0].toLowerCase()}${s.headline.slice(1)}.`),
+      h("p", { class: "soft" }, s ? `${plural(c.count, "action")}, ${c.first_ts && day(c.first_ts) !== day(c.last_ts) ? `${day(c.first_ts)} to ${day(c.last_ts)}` : day(c.last_ts)}. ` : "", c.conclusion))),
     h("div", { class: "aside-layout" },
       h("div", { class: "stack" },
-        c.actions.length > 0 && h("section", { class: "card map" }, h("header", {}, h("h2", {}, "What happened"),
-          h("p", { class: "soft small" }, c.count > 7 ? `The latest ${Math.min(7, c.actions.length)} of ${num(c.count)} actions.` : "")), caseFlow(c)),
-        card("What the evidence supports", null, h("ul", { class: "plain claims" }, c.claims.map((x) => h("li", { class: x.status }, h("span", { class: "kind" }, words(x.status)),
-          h("div", {}, prose(x.text), " ", cite(x.evidence)))))),
-        h("div", { class: "grid two even" },
-          card("It could also be", null, list(c.alternatives), c.upstream.length > 0 && [h("h3", {}, "Numbat also reported"), list(c.upstream.map((u) => u.rule_id + (u.note ? `. ${u.note}` : "")))]),
-          card("What to do next", null, list(c.next_steps))),
-        c.actions.length > 0 && h("section", { class: "card flush" }, h("header", {}, h("h2", {}, "Actions"), h("span", { class: "soft small" }, c.count > c.actions.length ? `The latest ${c.actions.length} of ${num(c.count)}` : plural(c.count, "action"))),
+        s && storyCard(c),
+        s ? h("div", { class: "grid two even" },
+          card("Why it was flagged", null, h("p", {}, prose(s.why)), APPROVED[whoAllowed(c)] && h("p", {}, APPROVED[whoAllowed(c)])),
+          card("If something is wrong", null, list(s.fix)))
+          : card("What to do next", null, list(c.next_steps)),
+        fold("What is certain, and what is not", plural(c.claims.length, "statement"), h("ul", { class: "plain claims" }, c.claims.map((x) => h("li", { class: x.status }, h("span", { class: "kind" }, words(x.status)),
+          h("div", {}, prose(x.text), " ", cite(x.evidence))))),
+          c.alternatives.length > 0 && [h("h3", {}, "It could also be"), list(c.alternatives)],
+          c.upstream.length > 0 && [h("h3", {}, "Numbat also reported"), list(c.upstream.map((u) => u.rule_id + (u.note ? `. ${u.note}` : "")))]),
+        c.actions.length > 0 && h("details", { class: "card flush records" }, h("summary", {}, h("h2", {}, "All actions"), h("span", { class: "soft small" }, c.count > c.actions.length ? `The latest ${c.actions.length} of ${num(c.count)}` : plural(c.count, "action"))),
           [...c.actions].reverse().map((a) => actionItem(a))),
         all),
       h("aside", { class: "stack" },
-        h("section", { class: "card decide" }, h("h2", {}, "Your decision"),
-          h("div", { class: "choices" }, Object.entries(REVIEW).map(([key, name]) => h("button", { type: "button", "aria-label": name, "aria-pressed": String(key === c.disposition), onclick: guard(decide(key)) },
-            h("b", {}, name), h("span", { class: "small" }, MEANING[key])))),
+        h("section", { class: "card decide" }, h("h2", {}, s ? s.question : "Is this a problem?"),
+          h("div", { class: "choices" }, choice("expected", s ? s.yes : "No, this is normal here", "Closes the case, also for repeats"), choice("confirmed", s ? s.no : "Yes, or I am not sure", "Keeps it in view as a real problem")),
+          h("details", { class: "small more", open: others.some(([k]) => k === c.disposition && k !== "open") }, h("summary", {}, "Another answer"), h("div", { class: "choices" }, others.map((x) => choice(...x)))),
           h("label", {}, "Note", note)),
         h("section", { class: "card" }, h("h2", {}, "Details"), h("dl", { class: "facts tall" },
           fact("Type", KIND[c.kind] || c.kind), whoAllowed(c) && fact("Approval", whoAllowed(c)), fact("Confidence", c.confidence), fact("Coverage", c.coverage.level), fact("Last activity", when(c.last_ts)),

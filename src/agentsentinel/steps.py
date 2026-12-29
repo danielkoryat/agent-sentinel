@@ -155,11 +155,12 @@ def _cases(cases: list[dict], parties: dict) -> list[dict]:
             c["severity"],
             c["title"],
             c["conclusion"],
-            c["next_steps"][0] if c["next_steps"] else "Open the case.",
+            f"Open the case and answer one question: {c['story']['question']}" if c["story"] else "Open the case.",
             "You decide the case.",
             f"#/cases/{c['id']}",
             c["count"],
             project=c["project"],
+            headline=c["headline"],
         )
         for c in waiting
         if c["severity"] in ("critical", "high")

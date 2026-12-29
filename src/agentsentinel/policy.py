@@ -181,6 +181,19 @@ class Policy:
         bases = {id(x): basis for x, basis in matched}
         return Decision(verdict, chosen, [x for x, _ in matched if x not in chosen], severity=severity, bases=bases)
 
+    def matching(self, ref: dict, facts: dict) -> list[tuple[int, list[str]]]:
+        """Which commands of a line a rule matches: their position, and the files that it matched.
+        `ref` names the rule by id and layer."""
+        rules = [x.rule for x in self.rules if (x.rule.id, x.layer_name) == (ref["id"], ref["layer"])]
+        out = []
+        for i, command in enumerate(facts["commands"]):
+            targets = [
+                p["target"] for p in _parts({**facts, "commands": [command]}) if any(_match_basis(r, p) for r in rules)
+            ]
+            if targets:
+                out.append((i, [t[1][0] for t in targets if t[0] == "path"]))
+        return out
+
     def rule(self, rule_id: str) -> Rule | None:
         return next((x.rule for x in self.rules if x.rule.id == rule_id), None)
 

@@ -48,6 +48,8 @@ whether it worked.**
   project, one column for each kind of harm in plain words, and a number that opens the cases behind it.
 - **Overview.** The charts that were only nice to look at are gone or moved to Activity. The first screen now
   answers two questions: what to do first, and who approved what your agents did.
+- **Case page.** Its graph from session to command to outcome showed raw commands that nobody can read. It is now a story:
+  the request, what the agent did in plain words, why it was flagged, and one question to decide it.
 - **Destinations.** Third parties replaced this older view. Its screen, its API and its export file are gone.
 - **Overall risk score.** Considered and rejected. It would mix facts with guesses.
 

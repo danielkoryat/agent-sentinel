@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import actions as actions_mod
 from . import cases as cases_mod
-from . import correlate, permissions, services
+from . import correlate, explain, permissions, services
 from .cases import plural
 from .config import Settings
 from .policy import Policy
@@ -73,6 +73,9 @@ def _file_hash(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
+_PROMPTS = "SELECT * FROM events WHERE event_type = 'prompt.user' ORDER BY ts, key"
+
+
 def compute(store: Store, settings: Settings, policy: Policy) -> dict:
     actions, extra = actions_mod.build(store, policy)
     session_rows = sessions(store)
@@ -97,7 +100,7 @@ def compute(store: Store, settings: Settings, policy: Policy) -> dict:
     cases, owner = cases_mod.policy_cases(actions, policy, ctx)
     findings = store.rows("SELECT * FROM findings ORDER BY ts, key")
     cases += cases_mod.upstream_cases(findings, actions, owner, ctx)
-    prompts = store.rows("SELECT * FROM events WHERE event_type = 'prompt.user' ORDER BY ts, key")
+    prompts = store.rows(_PROMPTS)
     cases += cases_mod.mismatch_cases(prompts, actions, ctx)
     cases += cases_mod.network_cases(network, links, actions, settings.known_hosts, actions_mod.named_hosts(store))
     cases += _third_party_cases(store, settings, actions, ctx)
@@ -106,7 +109,25 @@ def compute(store: Store, settings: Settings, policy: Policy) -> dict:
     for case in cases:
         cases_mod.check(case, known)
         case["area"] = cases_mod.area_of(case, (case.get("rule") or {}).get("id") in tagged)
+    _tell(store, cases, actions, prompts, policy)
     return {"actions": actions, "links": links, "cases": cases, "orphans": extra["orphan_results"]}
+
+
+def _tell(store: Store, cases: list[dict], found: list[dict], prompts: list[dict], policy: Policy | None) -> None:
+    """Add to each case what happened in plain words. Cases about third parties need no policy."""
+    wanted = {i for c in cases for i in c["action_ids"]}
+    actions = {a["id"]: a for a in found if a["id"] in wanted}
+    asked = explain.requests(prompts)
+    keys = {a["request_events"][0] for a in actions.values()}
+    facts = explain.load_facts(
+        r for r in store.rows("SELECT key, facts FROM events WHERE facts IS NOT NULL") if r["key"] in keys
+    )
+    for case in cases:
+        told = [actions[i] for i in case["action_ids"]]
+        case["story"] = explain.story(case, told, facts, asked, policy)
+        case["headline"] = case["story"]["headline"] if case["story"] else None
+        if case["story"] and case["story"]["signs_in"]:
+            cases_mod.used_to_sign_in(case, told)
 
 
 def _third_party_cases(store: Store, settings: Settings, actions: list[dict], ctx: dict) -> list[dict]:
@@ -134,6 +155,8 @@ def with_feedback(store: Store, docs: list[dict]) -> list[dict]:
         r["case_id"]: r for r in store.rows("SELECT f.*, c.members FROM feedback f JOIN cases c ON c.id = f.case_id")
     }
     for case in docs:
+        case.setdefault("story", None)  # written before stories existed; the next scan adds it
+        case.setdefault("headline", None)
         mark = marks.get(case["id"])
         state, note, newer = "open", None, False
         if mark:
@@ -172,13 +195,27 @@ def set_feedback(store: Store, case_id: str, disposition: str, note: str | None)
     return case_detail(store, case_id)
 
 
-def case_detail(store: Store, case_id: str) -> dict:
+def in_words(store: Store, actions: list[dict], policy: Policy) -> list[dict]:
+    """Add what each action does in plain words, for the few that are shown at a time."""
+    keys = [a["request_events"][0] for a in actions]
+    facts = {}
+    for i in range(0, len(keys), 500):
+        part = keys[i : i + 500]
+        facts |= explain.load_facts(
+            store.rows(f"SELECT key, facts FROM events WHERE key IN ({','.join('?' * len(part))})", part)
+        )
+    return [{**a, "plain": explain.plain(a, facts.get(a["request_events"][0]), policy)} for a in actions]
+
+
+def case_detail(store: Store, case_id: str, policy: Policy | None = None) -> dict:
+    """With a policy, each action also gets its description in words."""
     docs = with_feedback(store, store.docs("SELECT doc FROM cases WHERE id = ?", (case_id,)))
     if not docs:
         raise NotFound(case_id)
     case = docs[0]
     marks = ",".join("?" for _ in case["action_ids"]) or "NULL"
-    case["actions"] = store.docs(f"SELECT doc FROM actions WHERE id IN ({marks}) ORDER BY ts", case["action_ids"])
+    found = store.docs(f"SELECT doc FROM actions WHERE id IN ({marks}) ORDER BY ts", case["action_ids"])
+    case["actions"] = in_words(store, found, policy) if policy else found
     keys = list(dict.fromkeys(k for c in case["claims"] for k in c["evidence"]))
     case["evidence"] = evidence(store, keys)
     return case
@@ -285,7 +322,9 @@ def decide(store: Store, settings: Settings, choices: dict[str, str | None], fin
             "network_times": [parse_ts(r["ts"]).timestamp() for r in store.rows("SELECT ts FROM network ORDER BY ts")]
         }
         db.execute("DELETE FROM cases WHERE kind = 'third_party'")
-        _insert_cases(db, _third_party_cases(store, settings, acts, ctx))
+        cases = _third_party_cases(store, settings, acts, ctx)
+        _tell(store, cases, acts, store.rows(_PROMPTS), None)
+        _insert_cases(db, cases)
 
 
 def third_parties(store: Store, settings: Settings, since: str | None = None) -> dict:

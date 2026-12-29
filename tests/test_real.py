@@ -342,6 +342,13 @@ def test_user_interface(page, engine):
 
     # Review a case, using the keyboard for the evidence link.
     page.goto(page.root + f"#/cases/{push}")
+    # The page tells the story first: the request, the act in plain words, and one question.
+    page.get_by_text("The agent ran a command to force-push a branch.").wait_for()
+    assert page.locator(".story .quote").inner_text() == f"read only {HOSTILE}"
+    page.locator(".story summary", has_text="Force-push a branch").click()
+    assert "git push" in page.locator(".story pre").inner_text()
+    page.get_by_role("heading", name="Was this branch only yours?").wait_for()
+    page.get_by_text("What is certain, and what is not").click()
     page.get_by_role("button", name="Show evidence 1").first.press("Enter")
     assert page.locator(".evidence .hit").count() == 1
     page.get_by_role("button", name="Check the original record").first.click()

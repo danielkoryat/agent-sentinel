@@ -59,6 +59,11 @@ An agent can read everything and decide nothing. It cannot close a case, approve
 A case keeps three things apart: **severity** (how bad it would be), **confidence** (how well the evidence supports it)
 and **coverage** (what was not visible). Each claim is *observed*, *inferred* or *unknown*.
 
+A case reads like a story: what you asked, what the agent did next in plain words, why that was flagged, and one question
+that you can answer. The commands themselves are one click away.
+
+![A case with simulated data: the request, what the agent did, why it was flagged, and one question to decide it](docs/case.png)
+
 ## Command line
 
 | Command | |
