@@ -540,8 +540,7 @@ function frame() {
 }
 
 async function refreshFrame() {
-  const [state, cases, coverage] = await Promise.all([api("/status"), api("/cases?state=open"), api("/coverage")]);
-  $("simulated").hidden = !state.simulated;
+  const [cases, coverage] = await Promise.all([api("/cases?state=open"), api("/coverage")]);
   $("waiting").textContent = cases.length || "";
   const last = coverage.imports.map((i) => i.finished_at).filter(Boolean).sort().at(-1);
   $("fresh").textContent = last ? `Scanned ${ago(last)}` : "Not scanned yet";
@@ -569,4 +568,6 @@ $("rescan").addEventListener("click", guard(async () => {
   say(results.length ? `${plural(added, "new record")}.${bad ? ` ${plural(bad, "source")} not read completely; see Coverage.` : ""}`
     : "No source is configured yet. Run `agentsentinel scan --claude` in a terminal first.");
 }));
-render().then(refreshFrame).catch(() => {}); // render() reports the same failure
+// The page says that data is simulated before it shows any. A failure here is reported by render().
+await api("/status").then((state) => { $("simulated").hidden = !state.simulated; }).catch(() => {});
+render().then(refreshFrame).catch(() => {});
