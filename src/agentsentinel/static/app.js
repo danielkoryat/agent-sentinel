@@ -470,7 +470,7 @@ function skillsPart(s, put) {
   const start = (again) => guard(async () => { await api("/setup/skills" + (again ? "?again=true" : ""), { method: "POST" }); await render(); });
   const shown = k.items.filter((i) => i.findings.length || i.state === "failed" || i.state === "partial"), quiet = k.items.filter((i) => !shown.includes(i));
   return [
-    h("section", { class: "card ask" }, h("div", {}, h("h2", {}, p.running ? `Checking skills: ${p.done} of ${p.total}` : k.waiting ? `${plural(k.waiting, "skill")} not checked yet` : "All skills were checked"),
+    h("section", { class: "card ask" }, h("div", {}, h("h2", {}, p.running ? `Checking skills: ${p.done} of ${p.total}` : k.waiting ? `${plural(k.waiting, "skill")} not checked yet` : "No new skill to check"),
       h("p", { class: "soft" }, p.running ? "You can leave this page. Most skills take 10 to 60 seconds." : `NVIDIA's SkillSpector ${k.version} reads each skill and points to passages worth a look. It never runs a skill, uses no language model and sends nothing.${k.used ? "" : " The first check downloads the program from PyPI."}`),
       p.error && h("p", { class: "error", role: "alert" }, p.error)),
     !p.running && (k.waiting || failed) ? h("button", { type: "button", class: "main", onclick: start(!k.waiting) }, k.waiting ? "Check skills" : `Try ${plural(failed, "skill")} again`) : null),
