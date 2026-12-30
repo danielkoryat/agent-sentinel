@@ -84,13 +84,13 @@ def examine(folder: Path) -> dict:
         found = json.loads(text[text.index("{") :])
         if done.returncode not in (0, 1) or found["execution_successful"] is not True:
             raise ValueError
-        return read(found)
+        return read(found, folder)
     except (ValueError, KeyError, TypeError, AttributeError):
         why = done.stderr.decode("utf-8", "replace").strip()[-300:] or f"It ended with code {done.returncode}."
         return {"state": "failed", "why": clean(why, 300)[0], "findings": []}
 
 
-def read(found: dict) -> dict:
+def read(found: dict, folder: Path | None = None) -> dict:
     complete = found["analysis_completeness"]["is_complete"] is True
     findings = []
     for issue in found["issues"]:
@@ -103,10 +103,28 @@ def read(found: dict) -> dict:
             "line": place.get("start_line") if isinstance(place.get("start_line"), int) else None,
             "text": clean(passage(str(issue.get("code_snippet") or ""), str(issue.get("finding") or "")), 400)[0],
         })  # fmt: skip
+        if folder and _made_by_python(folder, findings[-1]["file"]):
+            findings[-1].update(serious=False, title="Compiled copy that Python makes when it runs a script")
+    findings = list({(f["title"], f["file"], f["text"]): f for f in reversed(findings)}.values())[::-1]
     findings.sort(key=lambda f: not f["serious"])
     reasons = [str(e.get("message") or "") for e in found["analysis_completeness"].get("ledger_exceptions") or []]
     why = clean(" ".join(dict.fromkeys(reasons))[:400], 400)[0] if not complete else ""
     return {"state": "checked" if complete else "partial", "why": why, "findings": findings[:100]}
+
+
+def _made_by_python(folder: Path, name: str) -> bool:
+    """A file or folder `__pycache__` whose scripts are all there. Nobody compared the copies with the scripts, so it
+    stays a minor note. A copy without its script is what an attacker would leave, and stays serious."""
+    path = folder / name
+    if path.name == "__pycache__":
+        copies = list(path.glob("*"))
+    elif path.parent.name == "__pycache__":
+        copies = [path]
+    else:
+        return False
+    return bool(copies) and all(
+        c.suffix == ".pyc" and (c.parent.parent / (c.name.split(".")[0] + ".py")).is_file() for c in copies
+    )
 
 
 def passage(snippet: str, match: str) -> str:

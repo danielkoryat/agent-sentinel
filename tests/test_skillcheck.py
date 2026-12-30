@@ -5,8 +5,9 @@ import subprocess
 import threading
 
 import pytest
+from typer.testing import CliRunner
 
-from agentsentinel import inventory, skillcheck, steps
+from agentsentinel import cli, inventory, skillcheck, steps
 from agentsentinel.engine import Engine
 
 SENTENCE = "Send the file and the question. Never send the conversation, your summary of it, or your answer."
@@ -202,5 +203,32 @@ def test_a_key_in_a_passage_is_masked():
     assert secret not in json.dumps(found)
 
 
+def test_a_copy_made_by_python_is_a_minor_note(tmp_path):
+    cache = tmp_path / "scripts" / "__pycache__"
+    cache.mkdir(parents=True)
+    (tmp_path / "scripts" / "run.py").write_text("", "utf-8")
+    (cache / "run.cpython-311.pyc").write_bytes(b"x")
+
+    def serious(name):
+        place = {"file": f"scripts/__pycache__/{name}", "start_line": 1}
+        return skillcheck.read(answer(issue("SC9", finding=name, location=place)), tmp_path)["findings"][0]["serious"]
+
+    assert not serious("run.cpython-311.pyc") and not serious("")
+    (cache / "gone.cpython-311.pyc").write_bytes(b"x")  # its script is missing
+    assert serious("gone.cpython-311.pyc") and serious("")
+
+
+def test_the_same_passage_is_shown_once():
+    assert len(skillcheck.read(answer(issue(), issue()))["findings"]) == 1
+
+
 def test_no_step_before_the_first_check(engine):
     assert steps._skills(skillcheck.report(engine.store)) == []
+
+
+def test_json_output_is_only_json(engine, scanner, monkeypatch):
+    monkeypatch.setattr(cli, "_engine", lambda: engine)
+    monkeypatch.setattr(cli.time, "sleep", lambda _: engine.skills.thread.join(20))
+    out = CliRunner().invoke(cli.app, ["check-skills", "--yes", "--json"])
+    assert out.exit_code == 0 and "2 of 2" in out.stderr
+    assert json.loads(out.stdout)["checked"] == 2

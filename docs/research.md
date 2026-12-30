@@ -85,6 +85,10 @@ not install" and 6 "caution". I read the serious passages and found nothing mali
 - A skill that imports notes was marked for "ignore previous instructions". It tells the model *not* to follow such text.
 - A skill was marked for "send the conversation". The sentence is "Never send the conversation".
 
+Over all 127 skills, with those in projects and plugins, most serious passages were folders named `__pycache__`, which
+Python makes when it runs a script. They are now minor notes if the script is there. A compiled file without its script
+stays serious.
+
 Official guides for AWS were marked because they name AWS credential files. That is why AgentSentinel shows the sentence
 and not the score.
 

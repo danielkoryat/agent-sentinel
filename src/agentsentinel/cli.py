@@ -269,7 +269,7 @@ def check_skills(
         time.sleep(1)
         now = dict(engine.skills.state)
         if now["done"] != progress["done"]:
-            console.print(f"{now['done']} of {now['total']}", style="dim")
+            errors.print(f"{now['done']} of {now['total']}", style="dim")
         progress = now
     if progress["error"]:
         _say(progress["error"], "red")
