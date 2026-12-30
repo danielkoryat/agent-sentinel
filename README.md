@@ -51,6 +51,7 @@ An agent can read everything and decide nothing. It cannot close a case, approve
 | Who approved it: I, a saved rule, the classifier, or nobody? | **Overview**, and in each case |
 | Which keys appeared in a session, and are they still in my files? | **Secrets** |
 | What are my agents set up to use, and what changed since I last looked? | **Setup** |
+| Do my skills contain something I should read? | **Setup**, Skill check, with NVIDIA's [SkillSpector](https://github.com/NVIDIA/SkillSpector) |
 | Is the record complete? | **Setup**, Ledger |
 | Which outside services did my agents deal with, and did they send anything there? | **Third parties** |
 | What would a stricter policy have flagged? | **Policy**, Preview the effect |
@@ -74,6 +75,7 @@ that you can answer. The commands themselves are one click away.
 | `actions TEXT` | Search what agents did. `--allowed-by mode` shows what nobody approved |
 | `check --command "..."` | Would my policy allow this? |
 | `secrets`, `setup`, `third-parties` | Exposed keys, agent settings, services |
+| `check-skills` | Check new and changed skills with SkillSpector. The first run downloads it |
 | `connect`, `disconnect` | Agent integration |
 
 Add `--json` for output that programs and agents can read. Optional sources, each from a file that you export yourself:
@@ -108,4 +110,5 @@ uv run python scripts/record_fixture.py   # after changing the demo or the Numba
 Tests that need the Numbat binary, Chrome or Edge are skipped when it is missing.
 
 Licensed under Apache-2.0. Numbat is a separate program by Perplexity AI, also Apache-2.0.
+SkillSpector is a separate program by NVIDIA, also Apache-2.0.
 The web UI includes the Hanken Grotesk font under the [SIL Open Font License](src/agentsentinel/static/fonts/OFL.txt).

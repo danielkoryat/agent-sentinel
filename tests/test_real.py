@@ -258,6 +258,7 @@ def test_user_interface(page, engine):
         "#/secrets",
         "#/setup",
         "#/setup?tab=items",
+        "#/setup?tab=skills",
         "#/setup?tab=ledger",
         "#/setup?tab=connect",
         f"#/cases/{push}",

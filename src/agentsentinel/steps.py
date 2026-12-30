@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
-from . import exposure, inventory, witness
+from . import exposure, inventory, skillcheck, witness
 from .config import Settings
 from .store import Store
 from .textutil import now_ts, shift
@@ -42,7 +42,7 @@ def _step(
 
 
 def current(store: Store, settings: Settings, cases: list[dict], parties: dict) -> list[dict]:
-    out = [*_records(witness.compare(store, settings)), *_secrets(exposure.listing(store)), *_setup(inventory.report(store)),
+    out = [*_records(witness.compare(store, settings)), *_secrets(exposure.listing(store)), *_setup(inventory.report(store)), *_skills(skillcheck.report(store)),
            *_approvals(store), *_cases(cases, parties), *_parties(parties, cases)]  # fmt: skip
     return sorted(
         out, key=lambda s: (ORDER.index(s["severity"]), URGENCY.index(s["area"]))
@@ -123,6 +123,17 @@ def _setup(report: dict) -> list[dict]:
             f"{plural(len(report['items']), 'item')}: MCP servers, hooks, plugins, skills and instructions. Afterwards only changes are shown.",
             "Remove what you do not use, then mark the rest as reviewed.", "You mark the list as reviewed.", "#/setup", len(report["items"])))  # fmt: skip
     return out
+
+
+def _skills(report: dict) -> list[dict]:
+    """Nothing until the user has run the check once: it is optional."""
+    look = [i for i in report["items"] if i["look"]]
+    if not look:
+        return []
+    return [_step("setup:skills", "setup", "low", f"{plural(len(look), 'skill')} worth a look",
+        "SkillSpector pointed to passages in them. Most such passages are harmless, for example a guide that names a password file.",
+        "Read the marked passage of each skill. Accept it, or delete the skill.", "Each one is accepted, changed or removed.",
+        "#/setup?tab=skills", len(look), names=[i["name"] for i in look[:8]])]  # fmt: skip
 
 
 def _approvals(store: Store) -> list[dict]:

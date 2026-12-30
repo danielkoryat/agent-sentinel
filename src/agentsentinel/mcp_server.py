@@ -198,6 +198,8 @@ def build(engine: Engine) -> MCPServer:
                 "findings": [{k: f[k] for k in keep} for f in s["findings"]],
                 "items_total": len(s["items"]),
                 "items": items[:60],
+                "skills_checked": {k: s["skills"][k] for k in ("look", "checked", "incomplete", "waiting")}
+                | {"worth_a_look": [i["name"] for i in s["skills"]["items"] if i["look"]][:30]},
                 "ledger": s["ledger"],
             }
         )

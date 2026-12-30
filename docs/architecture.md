@@ -154,6 +154,7 @@ the command and the full record.
 | Module | Task |
 |---|---|
 | `numbat.py`, `transcripts.py`, `telemetry.py`, `permissions.py`, `inventory.py` | Read one kind of source each |
+| `skillcheck.py` | Run SkillSpector as a separate program and keep the passages it points to |
 | `store.py` | SQLite: observations, derived tables, decisions |
 | `shell.py`, `redact.py`, `actions.py` | Take commands apart, mask secrets, turn calls into facts |
 | `correlate.py` | Link network records and processes to actions |

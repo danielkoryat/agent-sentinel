@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS sightings(fingerprint TEXT NOT NULL, kind TEXT NOT NU
   place TEXT NOT NULL, call_id TEXT, line INTEGER, count INTEGER NOT NULL, modified TEXT NOT NULL, ts TEXT, project TEXT, origin TEXT);
 CREATE INDEX IF NOT EXISTS sightings_path ON sightings(path);
 CREATE TABLE IF NOT EXISTS inventory(key TEXT PRIMARY KEY, hash TEXT NOT NULL, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS skill_checks(hash TEXT PRIMARY KEY, doc TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accepted(key TEXT PRIMARY KEY, hash TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS marks(key TEXT PRIMARY KEY, state TEXT NOT NULL, note TEXT, seen TEXT, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS steps(key TEXT PRIMARY KEY, title TEXT NOT NULL, area TEXT NOT NULL, severity TEXT NOT NULL, first_seen TEXT NOT NULL,
@@ -169,6 +170,7 @@ class Store:
                     "marks",
                     "inventory",
                     "accepted",
+                    "skill_checks",
                     "steps",
                     "approvals",
                     "sightings",

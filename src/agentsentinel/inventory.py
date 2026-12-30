@@ -100,7 +100,7 @@ class Found:
         key = "|".join((agent, kind, norm_path(str(path)), name))
         self.items[key] = {
             "key": key, "agent": agent, "kind": kind, "scope": scope, "label": name, "path": str(path),
-            "detail": clean(detail, 400)[0], "hash": hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()[:24],
+            "detail": clean(detail, 400)[0], "hash": _short(content),
             "runs": kind in ("hook", "mcp"), **more,
         }  # fmt: skip
 
@@ -271,6 +271,24 @@ def _folder_hash(folder: Path) -> tuple[str, int]:
     return digest.hexdigest(), count
 
 
+def content_hash(folder: Path) -> str:
+    """The hash under which the inventory keeps a skill."""
+    return _short(_folder_hash(folder)[0])
+
+
+def _short(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def _bundled(folder: Path) -> list[dict]:
+    """The skills that a plugin brings."""
+    try:
+        own = sorted(p.parent for p in (folder / "skills").glob("*/SKILL.md"))[:MAX_FILES]
+    except OSError:
+        return []
+    return [{"name": clean(p.name, 200)[0], "path": str(p), "hash": content_hash(p)} for p in own]
+
+
 def _skills(root: Path, agent: str, scope: str, found: Found) -> None:
     try:
         folders = sorted(p for p in root.iterdir() if (p / "SKILL.md").is_file()) if root.is_dir() else []
@@ -308,7 +326,7 @@ def _claude_plugins(root: Path, enabled: dict, found: Found) -> None:
             brings = [*(["hooks"] if hooks.get("hooks") else []), *(["MCP servers"] if servers else []),
                       *(["skills"] if (folder / "skills").is_dir() else [])]  # fmt: skip
             found.item("claude", "plugin", "user", name, folder, f"Version {_dict(copy).get('version') or 'unknown'}. Brings {', '.join(brings) or 'nothing that runs'}.",
-                       content, files=count, runs=bool(hooks.get("hooks") or servers))  # fmt: skip
+                       content, files=count, runs=bool(hooks.get("hooks") or servers), skills=_bundled(folder))  # fmt: skip
 
 
 # --- one reader per agent -----------------------------------------------------------------------------------------

@@ -21,6 +21,7 @@ from . import (
     numbat,
     permissions,
     policy,
+    skillcheck,
     steps,
     telemetry,
     transcripts,
@@ -50,8 +51,10 @@ class Engine:
         self.settings = config.load(home)
         self.lock = threading.RLock()
         self.store = Store(self.settings.db_path)
+        self.skills = skillcheck.Runner(self.store, self.lock, self._skills_done)
 
     def close(self) -> None:
+        self.skills.stop()
         self.store.close()
 
     # --- collecting ---------------------------------------------------------------------------------
@@ -272,10 +275,19 @@ class Engine:
         return {
             "simulated": self.settings.simulated,
             **inventory.report(self.store),
+            "skills": {**skillcheck.report(self.store), "progress": dict(self.skills.state)},
             "ledger": witness.compare(self.store, self.settings),
             "preview": witness.preview(self.store),
             "connected": {} if self.settings.simulated else connect.connected(self.settings),
         }
+
+    def check_skills(self, again: bool = False) -> dict:
+        """Start SkillSpector for new and changed skills. The first time it downloads the program."""
+        return self.skills.start(again)
+
+    def _skills_done(self) -> None:
+        self._sync_steps()
+        export.write_steps(self)
 
     @locked
     def accept_setup(self, keys: list[str] | None = None) -> dict:
@@ -293,11 +305,13 @@ class Engine:
             "secret": ("closed", "ignored", "open"),
             "setup": ("accepted", "open"),
             "step": ("later", "open"),
+            "skill": ("accepted", "open"),
         }.get(area, ()):
             raise ValueError(f"{state!r} is not a decision about {area!r}")
         known = {
             "secret": lambda: {s["key"]: "" for s in exposure.listing(self.store)},
             "setup": lambda: {f["key"]: f["seen"] for f in inventory.report(self.store)["findings"]},
+            "skill": lambda: {i["key"]: "" for i in skillcheck.report(self.store)["items"]},
             "step": lambda: {
                 "step:" + s["key"]: s["severity"] for part in ("open", "later") for s in steps.listing(self.store)[part]
             },

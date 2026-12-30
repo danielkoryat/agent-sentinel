@@ -25,7 +25,7 @@ the two. It belongs to the same user, so it detects accidents and careless clean
 | Does not store | Tool output, file contents, full prompts, arguments of MCP tools, environment variables, unrelated command lines from Sysmon |
 | Masks | Known token formats and values that look like passwords, before anything is written |
 | Keeps | 30 days. Change `retention_days` in `config.toml`; delete all with `agentsentinel purge --all` |
-| Sends | Nothing. The only download is Numbat, by `start` or `setup-numbat` |
+| Sends | Nothing about you. Two downloads: Numbat, by `start` or `setup-numbat`, and SkillSpector with its packages from PyPI, by the first **Check skills** |
 
 Commands are taken apart before masking, so that hiding a password cannot also hide the command after it.
 Only masked text is written. Masking knows common formats, names and options. It misses a password that nothing
@@ -45,8 +45,24 @@ the hash taken at import. It is shown, not stored.
   "allow" or "deny".
 - If it fails, it reports the error and the agent continues. The missing line shows up in the **Ledger** tab.
 - **It is not a barrier.** The agent can remove a hook that is set up in your user folder. The documentation of Claude
-  Code says that a hook's "ask" shows the prompt in auto mode. It does not say what happens in the mode that skips all
-  permissions or in runs without a screen, and I have not tested these two. Do not rely on it there.
+  Code says that a hook's "ask" shows the prompt in auto mode. It does not say so for the mode that skips
+  all permissions, and I have not tested it. Do not rely on it there: use an `ask` rule in the settings of Claude Code,
+  which is documented to work in every mode. In a run without a screen, a call that needs a prompt is denied.
+
+## The skill check
+
+**Setup > Skill check**, or `agentsentinel check-skills`, runs [SkillSpector](https://github.com/NVIDIA/SkillSpector) by
+NVIDIA over the installed skills and over those inside Claude Code plugins. It starts only when you ask for it.
+
+- It reads skills and never runs them. Its language model is switched off.
+- It is a separate program in one pinned version. Its packages are limited to those published before a fixed day, but
+  their hashes are not checked against a list.
+- During a check it gets none of your environment variables except paths, and a proxy address where nothing listens.
+  Programs that respect proxy settings, as SkillSpector does, cannot reach the network then. It is not a sandbox.
+- Its score and its "do not install" are not shown. On real skills they were wrong too often: see
+  [Research](research.md#the-skill-check). You see the marked words in their sentence and decide.
+- A skill that could not be read completely says so. It never counts as checked.
+- An accepted skill comes back when its content changes.
 
 ## Protections
 
@@ -69,7 +85,8 @@ the hash taken at import. It is shown, not stored.
 - **Secrets of unknown form.** Exposed secrets are found by the formats of well-known providers, private keys and
   database addresses. A password without such a form is not found. Whether a key still works is not tested, because that
   would mean using it.
-- **What a skill or server really does.** The setup shows what is installed and what changed. It does not scan code.
+- **What a server really does.** The setup shows which MCP servers are installed and what changed. It does not scan their code.
+- **Whether a skill is safe.** The skill check points to passages. No passage is not proof, and a skill can load text later.
 - **Hosted sessions** and anything a remote MCP server does.
 - **What was sent.** A connection never shows its content. *Information sent* means that the agent asked for a
   request that sends.

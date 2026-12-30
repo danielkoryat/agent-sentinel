@@ -448,6 +448,40 @@ function ledgerPart(s) {
   ];
 }
 
+const SKILL_STATE = { checked: "Checked", partial: "Not fully checked", failed: "Could not be checked", waiting: "Not checked yet" };
+
+function skillItem(i, put) {
+  const main_ = i.findings.filter((f) => f.serious), minor = i.findings.filter((f) => !f.serious);
+  const passages = (list) => h("ul", { class: "plain passages" }, list.map((f) => h("li", {}, h("b", {}, f.title), raw(f.text), h("span", { class: "small soft path" }, f.file + (f.line ? `, line ${f.line}` : "")))));
+  return h("li", { class: "card finding skill" + (i.look ? "" : " done") },
+    h("div", { class: "top" }, h("h2", { dir: "auto" }, i.name), h("span", { class: "tag" + (i.look ? " warn" : "") }, i.accepted ? "Accepted" : i.look ? "Worth a look" : SKILL_STATE[i.state])),
+    i.state !== "checked" && i.state !== "waiting" && h("p", { class: "small soft" }, SKILL_STATE[i.state], ". ", i.why),
+    main_.length > 0 && passages(main_.slice(0, 5)), main_.length > 5 && h("details", {}, h("summary", {}, `${main_.length - 5} more`), passages(main_.slice(5))),
+    minor.length > 0 && h("details", {}, h("summary", {}, plural(minor.length, "minor note")), passages(minor)),
+    h("span", { class: "small soft path" }, i.path),
+    main_.length > 0 && h("div", { class: "row" }, h("button", { type: "button", onclick: put({ key: i.key }, i.accepted ? "open" : "accepted") }, i.accepted ? "Undo" : "I read it, it is fine")));
+}
+
+let watching = null;
+function skillsPart(s, put) {
+  const k = s.skills, p = k.progress, failed = k.items.filter((i) => i.state === "failed").length;
+  clearTimeout(watching);
+  if (p.running) watching = setTimeout(() => { if (location.hash.includes("tab=skills")) render(); }, 4000);
+  const start = (again) => guard(async () => { await api("/setup/skills" + (again ? "?again=true" : ""), { method: "POST" }); await render(); });
+  const shown = k.items.filter((i) => i.findings.length || i.state === "failed" || i.state === "partial"), quiet = k.items.filter((i) => !shown.includes(i));
+  return [
+    h("section", { class: "card ask" }, h("div", {}, h("h2", {}, p.running ? `Checking skills: ${p.done} of ${p.total}` : k.waiting ? `${plural(k.waiting, "skill")} not checked yet` : "All skills were checked"),
+      h("p", { class: "soft" }, p.running ? "You can leave this page. Most skills take 10 to 60 seconds." : `NVIDIA's SkillSpector ${k.version} reads each skill and points to passages worth a look. It never runs a skill, uses no language model and sends nothing.${k.used ? "" : " The first check downloads the program from PyPI."}`),
+      p.error && h("p", { class: "error", role: "alert" }, p.error)),
+    !p.running && (k.waiting || failed) ? h("button", { type: "button", class: "main", onclick: start(!k.waiting) }, k.waiting ? "Check skills" : `Try ${plural(failed, "skill")} again`) : null),
+    k.used && h("dl", { class: "figures" }, [["Worth a look", k.look], ["Fully checked", k.checked], ["Not fully checked", k.incomplete], ["Not checked yet", k.waiting]].map(([name, n]) => h("div", {}, h("dt", {}, name), h("dd", {}, num(n))))),
+    k.used && h("p", { class: "soft" }, "Read the marked words in their sentence. A scanner cannot tell a warning from an order, so most of these passages are harmless. No passage does not prove that a skill is safe."),
+    shown.length > 0 && h("ul", { class: "plain findings" }, shown.map((i) => skillItem(i, put))),
+    quiet.length > 0 && h("details", { class: "card flush group-of" }, h("summary", {}, icon("skill"), h("h2", {}, k.used ? "Nothing to show" : "Installed skills"), h("span", { class: "soft small" }, num(quiet.length))),
+      h("ul", { class: "plain things" }, quiet.map((i) => h("li", {}, h("div", {}, h("b", { dir: "auto" }, i.name), h("span", { class: "small soft path" }, i.path)), h("span", { class: "small soft" }, SKILL_STATE[i.state]), h("span"))))),
+  ];
+}
+
 async function setupView(_, query) {
   const s = await api("/setup"), tab = query.get("tab") || "findings", check = query.get("check");
   const scan = guard(async () => { say("Reading the settings of your agents."); await api("/setup/scan", { method: "POST" }); await render(); refreshFrame().catch(() => {}); say("Done."); });
@@ -456,13 +490,14 @@ async function setupView(_, query) {
   const open = s.findings.filter((f) => f.state === "open"), fresh = s.items.filter((i) => i.review !== "reviewed");
   const top = heading("Setup", s.read ? `What your agents are set up to use and allowed to do. Read ${ago(s.at)} from your user folder${s.projects ? ` and ${plural(s.projects, "project")}` : ""}.` : "What your agents are set up to use and allowed to do.",
     h("button", { type: "button", onclick: scan }, s.read ? "Read again" : "Read the settings"));
-  const tabs = h("div", { class: "filters" }, segments("Show", [["findings", "Risky settings", open.length], ["items", "What agents can use", s.items.length], ["ledger", "Ledger"], ["connect", "Connect"]], tab, (t) => { location.hash = link(["setup"], { tab: t }); }));
+  const tabs = h("div", { class: "filters" }, segments("Show", [["findings", "Risky settings", open.length], ["items", "What agents can use", s.items.length], ["skills", "Skill check", s.skills.look], ["ledger", "Ledger"], ["connect", "Connect"]], tab, (t) => { location.hash = link(["setup"], { tab: t }); }));
   if (tab === "ledger") return [top, tabs, ledgerPart(s)];
   if (tab === "connect") return [top, tabs, card("Give your agents these tools", "An agent can then answer questions about its own past and check an action against your policy before it runs.",
     table(["Agent", "State", "Command"], Object.entries(AGENT).map(([id, name]) => h("tr", {}, h("td", {}, name), h("td", {}, { tools: "Tools and skill", witness: "Tools, skill and ledger", ask: "Tools, skill, ledger, and it asks you" }[s.connected[id]] || "Not connected"),
       h("td", { class: "wide" }, raw(s.connected[id] ? `agentsentinel disconnect ${id}` : `agentsentinel connect ${id}`))))),
     h("p", { class: "soft small" }, "Add --dry-run to see each change first. An agent can read, but it cannot decide a case, approve a service or change the policy."))];
   if (!s.read) return [top, tabs, empty("The settings were not read yet.", "Reading them changes nothing and stays on this computer.")];
+  if (tab === "skills") return [top, tabs, skillsPart(s, put)];
   if (tab === "items") return [top, tabs,
     fresh.length > 0 && h("section", { class: "card ask" }, h("div", {}, h("h2", {}, s.reviewed_at ? `${plural(fresh.length, "change")} since you last looked` : "Look through this once"),
       h("p", { class: "soft" }, "Remove what you do not use. Then remember this state, so that a new or changed entry stands out.")), h("button", { type: "button", class: "main", onclick: reviewed }, "Remember this state")),
@@ -473,7 +508,7 @@ async function setupView(_, query) {
           h("span", { class: "small soft" }, i.agents.map((a) => AGENT[a]).join(", ")), i.review !== "reviewed" && s.reviewed_at ? h("span", { class: "tag warn" }, i.review) : h("span")))));
     })];
   return [top, tabs, s.findings.length ? h("ul", { class: "plain findings" }, [...s.findings].sort((a, b) => (b.check === check) - (a.check === check)).map((f) => findingItem(f, put)))
-    : empty("No risky setting was found.", "The checks cover known mistakes. They do not test what a server or skill does.")];
+    : empty("No risky setting was found.", "The checks cover known mistakes. They do not test what a server does. For skills, open Skill check.")];
 }
 
 // --- third parties ---------------------------------------------------------------------------------

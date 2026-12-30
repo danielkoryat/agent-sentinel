@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import socket
+import time
 import webbrowser
 from pathlib import Path
 from typing import Annotated
@@ -14,7 +15,20 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, analyze, config, connect, demo, exposure, inventory, numbat, policy, services, transcripts
+from . import (
+    __version__,
+    analyze,
+    config,
+    connect,
+    demo,
+    exposure,
+    inventory,
+    numbat,
+    policy,
+    services,
+    skillcheck,
+    transcripts,
+)
 from .engine import Engine
 from .textutil import fmt_ts, now_ts, parse_ts
 
@@ -233,6 +247,48 @@ def setup(
     for i in found["items"]:
         if i["review"] != "reviewed" and i["kind"] in ("mcp", "hook", "plugin"):
             _say(f"  {i['review']:<8} {inventory.KINDS[i['kind']]:<11} {i['label']}  {i['detail'][:100]}")
+
+
+@app.command("check-skills")
+def check_skills(
+    again: Annotated[bool, typer.Option("--again", help="Try skills again whose check failed.")] = False,
+    yes: Annotated[bool, typer.Option("--yes", help="Do not ask before the download.")] = False,
+    as_json: AsJson = False,
+) -> None:
+    """Check new and changed skills with NVIDIA's SkillSpector. It reads them and never runs them."""
+    engine = _engine()
+    found = engine.setup()
+    if not found["read"]:
+        return _say("The skills are not known yet. Run `agentsentinel scan --setup` first.")
+    if not found["skills"]["used"] and not yes:
+        typer.confirm(
+            f"This downloads SkillSpector {skillcheck.VERSION} and its packages from PyPI. Continue?", abort=True
+        )
+    progress = engine.check_skills(again)
+    while progress["running"]:
+        time.sleep(1)
+        now = dict(engine.skills.state)
+        if now["done"] != progress["done"]:
+            console.print(f"{now['done']} of {now['total']}", style="dim")
+        progress = now
+    if progress["error"]:
+        _say(progress["error"], "red")
+        raise typer.Exit(1)
+    found = engine.setup()["skills"]
+    if as_json:
+        return _print_json(found)
+    for i in found["items"]:
+        if i["look"]:
+            _say(f"\n{i['name']}  {i['path']}", "bold")
+            for f in i["findings"]:
+                if f["serious"]:
+                    _say(f"  {f['title']}: {f['text']}")
+                    _say(f"    {f['file']}, line {f['line']}", "dim")
+    _say(
+        f"\n{found['look']} worth a look, {found['checked']} fully checked, {found['incomplete']} not fully checked, {found['waiting']} waiting.",
+        "bold",
+    )
+    _say("Read the marked words in their sentence. Most such passages are harmless.", "dim")
 
 
 @app.command()

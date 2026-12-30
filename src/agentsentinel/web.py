@@ -178,6 +178,10 @@ def create_app(engine: Engine, token: str | None = None) -> FastAPI:
     def scan_setup():
         return engine.scan("setup", "all")
 
+    @api.post("/setup/skills")
+    def check_skills(again: bool = False):
+        return engine.check_skills(again)
+
     @api.post("/setup/reviewed")
     def reviewed(body: Reviewed):
         return engine.accept_setup(body.keys)

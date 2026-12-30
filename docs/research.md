@@ -12,7 +12,7 @@ Star counts are from that month.
 | Scans skills and MCP servers | NVIDIA SkillSpector (31.1k), Cisco skill-scanner, Snyk agent-scan | Finds malicious instructions before you install them |
 | Looks back at sessions | [AgentDFIR](https://github.com/efij/AgentDFIR), audit-my-agents | Tells the story of one session |
 
-Another blocker or another scanner would add nothing. These tools share a blind spot: **none of them checks afterwards
+Another blocker or another scanner of my own would add nothing. For skills, AgentSentinel runs SkillSpector instead. These tools share a blind spot: **none of them checks afterwards
 whether it worked.**
 
 ## Problems that people report
@@ -38,6 +38,7 @@ whether it worked.**
 | **Setup**: servers, hooks, skills, permissions and instructions of five agents, compared with a state that you accepted | Settings change without anybody noticing | Partly (scanners look once) |
 | **Check before a run** with the same policy | Rules for blocking and rules for reporting drift apart | Yes, in blockers, but not with the same rules as the report |
 | **What to do after** a force push, a reset or a deletion | A report that only says "bad" is of no use the moment after | Not found |
+| **Skill check**: SkillSpector's passages in their sentence, asked once for each version of a skill | A scanner that calls good skills dangerous is soon ignored | SkillSpector finds them. The review is added here |
 | **Connect**: one command that installs tools, a skill and a hook into an agent, and one that removes them | A security tool that is hard to install is not installed | Common |
 
 "Not found" means that I did not find it in the projects that I looked at. It is not proof that it does not exist.
@@ -76,9 +77,42 @@ Only technical figures are given here, nothing about the work itself.
 
 This is one person's data. It shows that the tool works at this size, not what is usual for others.
 
+## The skill check
+
+On 30 December 2026 SkillSpector 2.14.0 checked 31 personal skills, without its language model. It called 5 of them "do
+not install" and 6 "caution". I read the serious passages and found nothing malicious. Two examples:
+
+- A skill that imports notes was marked for "ignore previous instructions". It tells the model *not* to follow such text.
+- A skill was marked for "send the conversation". The sentence is "Never send the conversation".
+
+Official guides for AWS were marked because they name AWS credential files. That is why AgentSentinel shows the sentence
+and not the score.
+
+## Protection in real time
+
+What can stop an action *before* it happens, for Claude Code on Windows without WSL, by its documentation of December 2026:
+
+| Layer | What it does | Limits |
+|---|---|---|
+| [Sandbox](https://code.claude.com/docs/en/sandboxing) | Limits files and network of commands | Not on Windows without WSL2 |
+| [Auto mode](https://code.claude.com/docs/en/permission-modes) | A classifier judges each action, and a probe looks for injected instructions in results | A model decides, so it can be wrong |
+| [Deny and ask rules](https://code.claude.com/docs/en/permissions) | Work in every mode, also in the one that skips permissions | They match text. A script can do the same thing under another name |
+| [Hook](https://code.claude.com/docs/en/hooks) that asks, `connect claude --ask` | Uses the same policy as the report | The call proceeds if the hook fails, unless `onFailure` is `block` |
+| [Hook after a call](https://code.claude.com/docs/en/hooks) | Can replace a result before the model sees it, for example to mask a key | Not built here. The command has run already |
+
+Other projects:
+
+- **Microsoft's Agent Governance Toolkit** has a hook for Claude Code. Its standard policy asks for every command and every
+  edit. Its log holds the tool and the decision, but not the command.
+- **OpenShell**, started by NVIDIA, isolates the whole agent. On Windows it needs WSL2, which it calls experimental there.
+- **LlamaFirewall** by Meta is a library for people who build agents. It downloads models.
+
+My conclusion: use the layers that Claude Code has, and let AgentSentinel ask about the few actions that they let through
+and check afterwards whether they worked. A blocker of its own would still add nothing.
+
 ## Open questions
 
-- Does "ask" from a hook show a prompt when all permissions are skipped, or in a run without a screen? The documentation
-  does not say.
+- Does "ask" from a hook show a prompt when all permissions are skipped? The documentation says so for ask *rules*, not
+  for hooks. In a run without a screen, a call that needs a prompt is denied.
 - Where does Cursor read skills of a user? I could not confirm the folder. The MCP server does not depend on it.
 - How do other agents record who approved a call? Only Claude Code's record is read.
